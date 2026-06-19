@@ -3,7 +3,7 @@ import type { SlashCommandInfo } from "@mariozechner/pi-coding-agent";
 
 import { escapeHTML } from "../../format.js";
 import type { PiSessionContext, PiSessionRegistry, PiSessionService } from "../../pi-session.js";
-import { renderFailedText, renderHelpHTML, renderHelpPlain, renderPrefixedError, renderSessionInfoHTML, renderSessionInfoPlain, renderVoiceSupportHTML, renderVoiceSupportPlain } from "../message-rendering.js";
+import { renderContextUsageHTML, renderContextUsagePlain, renderFailedText, renderHelpHTML, renderHelpPlain, renderSessionInfoHTML, renderSessionInfoPlain, renderSessionStatsHTML, renderSessionStatsPlain, renderVoiceSupportHTML, renderVoiceSupportPlain } from "../message-rendering.js";
 import type { TextOptions } from "../telegram-transport.js";
 
 export function createBasicCommandHandlers(deps: {
@@ -12,6 +12,7 @@ export function createBasicCommandHandlers(deps: {
   getOrCreateSession: (target: PiSessionContext) => Promise<PiSessionService>;
   refreshChatScopedCommands: (target: PiSessionContext, piSession: PiSessionService) => Promise<void>;
   openCommandPicker: (ctx: Context, target: PiSessionContext) => Promise<void>;
+  isBusy: (target: PiSessionContext) => boolean;
   handleUserPrompt: (
     ctx: Context,
     target: PiSessionContext,
@@ -29,6 +30,7 @@ export function createBasicCommandHandlers(deps: {
     getOrCreateSession,
     refreshChatScopedCommands,
     openCommandPicker,
+    isBusy,
     handleUserPrompt,
     getLastPrompt,
     extensionDialogs,
@@ -117,6 +119,46 @@ export function createBasicCommandHandlers(deps: {
     }, target);
   };
 
+  const handleStatusCommand = async (ctx: Context, target: PiSessionContext): Promise<void> => {
+    const piSession = getExistingSession(target);
+    const info = sessionRegistry.getInfo(target);
+    const active = piSession?.hasActiveSession() === true;
+    const busy = isBusy(target);
+    const usage = active ? piSession?.getContextUsage() : undefined;
+    const stats = active ? piSession?.getSessionStats() : undefined;
+
+    const plainLines = [
+      "TelePi Status",
+      "",
+      `State: ${busy ? "busy" : "idle"}`,
+      busy ? "Use /abort while work is running." : undefined,
+      "",
+      renderSessionInfoPlain(info),
+    ];
+    const htmlLines = [
+      "<b>TelePi Status</b>",
+      "",
+      `<b>State:</b> ${busy ? "busy" : "idle"}`,
+      busy ? "Use <code>/abort</code> while work is running." : undefined,
+      "",
+      renderSessionInfoHTML(info),
+    ];
+
+    if (usage) {
+      plainLines.push("", "Context Usage", "", renderContextUsagePlain(usage));
+      htmlLines.push("", "<b>Context Usage</b>", "", renderContextUsageHTML(usage));
+    }
+
+    if (stats) {
+      plainLines.push("", "Session Stats", "", renderSessionStatsPlain(stats));
+      htmlLines.push("", "<b>Session Stats</b>", "", renderSessionStatsHTML(stats));
+    }
+
+    await safeReply(ctx, htmlLines.filter((line): line is string => line !== undefined).join("\n"), {
+      fallbackText: plainLines.filter((line): line is string => line !== undefined).join("\n"),
+    }, target);
+  };
+
   const handleRetryCommand = async (ctx: Context, target: PiSessionContext): Promise<void> => {
     const lastPrompt = getLastPrompt(target);
     if (!lastPrompt) {
@@ -135,6 +177,7 @@ export function createBasicCommandHandlers(deps: {
     handleCommandsCommand,
     handleAbortCommand,
     handleSessionCommand,
+    handleStatusCommand,
     handleRetryCommand,
   };
 }

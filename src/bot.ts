@@ -496,6 +496,7 @@ export function createBot(config: TelePiConfig, sessionRegistry: PiSessionRegist
     getOrCreateSession,
     refreshChatScopedCommands,
     openCommandPicker,
+    isBusy,
     handleUserPrompt,
     getLastPrompt: (target) => chatState.getLastPrompt(target),
     extensionDialogs,
@@ -508,6 +509,7 @@ export function createBot(config: TelePiConfig, sessionRegistry: PiSessionRegist
     handleCommandsCommand,
     handleAbortCommand,
     handleSessionCommand,
+    handleStatusCommand,
     handleRetryCommand,
   } = basicCommandHandlers;
 
@@ -594,6 +596,9 @@ export function createBot(config: TelePiConfig, sessionRegistry: PiSessionRegist
       case "session":
         await handleSessionCommand(ctx, target);
         return;
+      case "status":
+        await handleStatusCommand(ctx, target);
+        return;
       case "sessions":
         await handleSessionsCommand(ctx, target, "/sessions");
         return;
@@ -674,6 +679,15 @@ export function createBot(config: TelePiConfig, sessionRegistry: PiSessionRegist
     }
 
     await handleSessionCommand(ctx, target);
+  });
+
+  bot.command("status", async (ctx) => {
+    const target = getTelegramTarget(ctx);
+    if (!target) {
+      return;
+    }
+
+    await handleStatusCommand(ctx, target);
   });
 
   bot.command(["sessions", "switch"], async (ctx) => {

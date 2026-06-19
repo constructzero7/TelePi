@@ -3693,6 +3693,7 @@ describe("createBot", () => {
       { command: "retry", description: "Retry the last prompt in this chat/topic" },
       { command: "handback", description: "Hand session back to Pi CLI" },
       { command: "abort", description: "Cancel current operation" },
+      { command: "status", description: "Show workspace, session, model, and usage" },
       { command: "session", description: "Current session details" },
       { command: "sessions", description: "List and switch sessions (or /sessions <path|id>)" },
       { command: "context", description: "Show context usage and session stats" },
@@ -3847,6 +3848,48 @@ describe("createBot", () => {
 
     expect(api.editMessageText.mock.calls.at(-1)?.[2]).toContain("Failed:");
     expect(api.editMessageText.mock.calls.at(-1)?.[2]).toContain("create exploded");
+  });
+
+  it("shows workspace, session, model, busy state, usage, and stats with /status", async () => {
+    const { bot, api } = setupBot({
+      piSessionOverrides: {
+        isStreaming: vi.fn().mockReturnValue(true),
+        getContextUsage: vi.fn().mockReturnValue({
+          tokens: 15000,
+          contextWindow: 128000,
+          percent: 11.72,
+        }),
+      },
+    });
+
+    await bot.handleUpdate(createTestUpdate({ message: { text: "/status" } }));
+
+    const sentText = String(api.sendMessage.mock.calls[0]?.[1]);
+    expect(sentText).toContain("TelePi Status");
+    expect(sentText).toContain("State:");
+    expect(sentText).toContain("busy");
+    expect(sentText).toContain("/abort");
+    expect(sentText).toContain("/workspace");
+    expect(sentText).toContain("test-id");
+    expect(sentText).toContain("/tmp/test.jsonl");
+    expect(sentText).toContain("anthropic/claude-sonnet-4-5");
+    expect(sentText).toContain("Context Usage");
+    expect(sentText).toContain("15,000");
+    expect(sentText).toContain("Session Stats");
+    expect(sentText).toContain("Tool calls");
+  });
+
+  it("shows fallback workspace and idle state with /status in untouched contexts", async () => {
+    const { bot, api, registry } = setupBot();
+
+    await bot.handleUpdate(createTestUpdate({ message: { text: "/status", chat: { id: 999, type: "private" } } }));
+
+    const sentText = String(api.sendMessage.mock.calls[0]?.[1]);
+    expect(sentText).toContain("TelePi Status");
+    expect(sentText).toContain("idle");
+    expect(sentText).toContain("/workspace");
+    expect(sentText).toContain("(no active session)");
+    expect(registry.registry.getOrCreate).not.toHaveBeenCalledWith({ chatId: 999 });
   });
 
   it("shows context usage with /context command", async () => {
