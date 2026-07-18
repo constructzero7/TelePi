@@ -131,6 +131,84 @@ describe("loadConfig", () => {
     );
   });
 
+  it("loads env-file assignments over exact zero-length process values", () => {
+    const explicitConfigPath = path.join(tempDir, "zero-length.env");
+    writeEnvFile(explicitConfigPath, [
+      "TELEGRAM_BOT_TOKEN=file-token",
+      "TELEGRAM_ALLOWED_USER_IDS=123,456",
+    ]);
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    process.env.TELEPI_CONFIG = explicitConfigPath;
+    process.env.TELEGRAM_BOT_TOKEN = "";
+    process.env.TELEGRAM_ALLOWED_USER_IDS = "";
+
+    const config = loadConfig();
+
+    expect(config.telegramBotToken).toBe("file-token");
+    expect(config.telegramAllowedUserIds).toEqual([123, 456]);
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it("keeps whitespace-only process values explicit instead of loading file assignments", () => {
+    const explicitConfigPath = path.join(tempDir, "whitespace.env");
+    writeEnvFile(explicitConfigPath, [
+      "TELEGRAM_BOT_TOKEN=file-token",
+      "TELEGRAM_ALLOWED_USER_IDS=123",
+    ]);
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    process.env.TELEPI_CONFIG = explicitConfigPath;
+    process.env.TELEGRAM_BOT_TOKEN = "   ";
+
+    expect(() => loadConfig()).toThrow("Missing required environment variable: TELEGRAM_BOT_TOKEN");
+    expect(warnSpy).toHaveBeenCalledWith(
+      "Process environment variable TELEGRAM_BOT_TOKEN shadows an assignment from the explicit config source.",
+    );
+  });
+
+  it("reports shadowed keys and config source without disclosing process or file values", () => {
+    const explicitConfigPath = path.join(tempDir, "redacted-shadow.env");
+    writeEnvFile(explicitConfigPath, [
+      "TELEGRAM_BOT_TOKEN=file-secret-token",
+      "TELEGRAM_ALLOWED_USER_IDS=111222333",
+      "PI_MODEL=file-secret-model",
+    ]);
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    process.env.TELEPI_CONFIG = explicitConfigPath;
+    process.env.TELEGRAM_BOT_TOKEN = "process-secret-token";
+    process.env.TELEGRAM_ALLOWED_USER_IDS = "987654321";
+    process.env.PI_MODEL = "process-secret-model";
+
+    const config = loadConfig();
+
+    expect(config.telegramBotToken).toBe("process-secret-token");
+    expect(config.telegramAllowedUserIds).toEqual([987654321]);
+    expect(config.piModel).toBe("process-secret-model");
+    expect(warnSpy.mock.calls).toEqual([
+      [
+        "Process environment variable TELEGRAM_BOT_TOKEN shadows an assignment from the explicit config source.",
+      ],
+      [
+        "Process environment variable TELEGRAM_ALLOWED_USER_IDS shadows an assignment from the explicit config source.",
+      ],
+      ["Process environment variable PI_MODEL shadows an assignment from the explicit config source."],
+    ]);
+
+    const warnings = warnSpy.mock.calls.flat().join("\n");
+    for (const secret of [
+      "file-secret-token",
+      "process-secret-token",
+      "111222333",
+      "987654321",
+      "file-secret-model",
+      "process-secret-model",
+    ]) {
+      expect(warnings).not.toContain(secret);
+    }
+  });
+
   it("loads values from TELEPI_CONFIG without overwriting existing environment variables", () => {
     const explicitConfigPath = path.join(cwdDir, "config", "telepi.env");
     writeEnvFile(explicitConfigPath, [
@@ -197,6 +275,20 @@ describe("loadConfig", () => {
     expect(config.telegramBotToken).toBe("from-local");
     expect(config.telegramAllowedUserIds).toEqual([222]);
     expect(config.piModel).toBe("local-model");
+  });
+
+  it("uses the installed default config when explicit and cwd config files are absent", () => {
+    writeEnvFile(path.join(homeDir, ".config", "telepi", "config.env"), [
+      "TELEGRAM_BOT_TOKEN=from-installed",
+      "TELEGRAM_ALLOWED_USER_IDS=111",
+      "PI_MODEL=installed-model",
+    ]);
+
+    const config = loadConfig();
+
+    expect(config.telegramBotToken).toBe("from-installed");
+    expect(config.telegramAllowedUserIds).toEqual([111]);
+    expect(config.piModel).toBe("installed-model");
   });
 
   it("falls back to the cwd .env when no installed config is present", () => {

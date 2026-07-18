@@ -537,6 +537,16 @@ function setupBot(options: SetupOptions = {}) {
   return { bot, pi, api, registry };
 }
 
+function expectNoTelegramApiCalls(api: ReturnType<typeof setupBot>["api"]): void {
+  expect(api.sendMessage).not.toHaveBeenCalled();
+  expect(api.editMessageText).not.toHaveBeenCalled();
+  expect(api.editMessageReplyMarkup).not.toHaveBeenCalled();
+  expect(api.sendChatAction).not.toHaveBeenCalled();
+  expect(api.setMyCommands).not.toHaveBeenCalled();
+  expect(api.answerCallbackQuery).not.toHaveBeenCalled();
+  expect(api.getFile).not.toHaveBeenCalled();
+}
+
 function createTestUpdate(overrides: Record<string, any> = {}): any {
   const { message: messageOverrides = {}, ...updateOverrides } = overrides;
   const update = {
@@ -847,7 +857,7 @@ describe("createBot", () => {
       createTestUpdate({
         message: {
           text: "topic one retry",
-          chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+          chat: { id: ALLOWED_CHAT_ID, type: "private" },
           message_thread_id: 101,
         },
       }),
@@ -858,7 +868,7 @@ describe("createBot", () => {
       createTestUpdate({
         message: {
           text: "/retry",
-          chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+          chat: { id: ALLOWED_CHAT_ID, type: "private" },
           message_thread_id: 202,
         },
       }),
@@ -916,42 +926,88 @@ describe("createBot", () => {
     expect(voice.pi.service.prompt).toHaveBeenNthCalledWith(2, "transcribed text");
   });
 
-  it("rejects unauthorized message senders", async () => {
-    const { bot, api } = setupBot();
+  it("dispatches messages, commands, callbacks, and media from allowlisted private chats", async () => {
+    const message = setupBot();
+    await message.bot.handleUpdate(createTestUpdate({ message: { text: "private prompt" } }));
+    expect(message.pi.service.prompt).toHaveBeenCalledWith("private prompt");
 
-    await bot.handleUpdate(
-      createTestUpdate({ message: { from: { id: 999, is_bot: false, first_name: "Eve" } } }),
+    const command = setupBot();
+    await command.bot.handleUpdate(createTestUpdate({ message: { text: "/start" } }));
+    expect(command.api.sendMessage).toHaveBeenCalledTimes(1);
+
+    const callback = setupBot();
+    await callback.bot.handleUpdate(createCallbackUpdate("pi_abort"));
+    expect(callback.api.answerCallbackQuery).toHaveBeenCalledWith("cb_1", { text: "Aborting..." });
+    expect(callback.pi.service.abort).toHaveBeenCalledTimes(1);
+
+    const media = setupBot();
+    await media.bot.handleUpdate(createPhotoUpdate());
+    expect(media.api.getFile).toHaveBeenCalledWith("photo-big");
+    expect(media.pi.service.prompt).toHaveBeenCalledWith(
+      "Check this graph",
+      expect.arrayContaining([expect.objectContaining({ type: "image" })]),
     );
-
-    expect(api.sendMessage).toHaveBeenCalledTimes(1);
-    expect(api.sendMessage.mock.calls[0]?.[1]).toBe("Unauthorized");
   });
 
-  it("rejects unauthorized callback queries without sending a chat message", async () => {
-    const { bot, api } = setupBot();
-
-    await bot.handleUpdate(
-      createCallbackUpdate("switch_0", {
+  it("silently drops unknown private senders for messages, commands, callbacks, and media", async () => {
+    const updates = [
+      createTestUpdate({ message: { text: "unknown", from: { id: 999, is_bot: false, first_name: "Eve" } } }),
+      createTestUpdate({ message: { text: "/start", from: { id: 999, is_bot: false, first_name: "Eve" } } }),
+      createCallbackUpdate("pi_abort", {
         callback_query: { from: { id: 999, is_bot: false, first_name: "Eve" } },
       }),
-    );
+      createPhotoUpdate({ message: { from: { id: 999, is_bot: false, first_name: "Eve" } } }),
+    ];
 
-    expect(api.answerCallbackQuery).toHaveBeenCalledWith("cb_1", { text: "Unauthorized" });
-    expect(api.sendMessage).not.toHaveBeenCalled();
+    for (const update of updates) {
+      const { bot, pi, api } = setupBot();
+      await bot.handleUpdate(update);
+      expectNoTelegramApiCalls(api);
+      expect(pi.service.prompt).not.toHaveBeenCalled();
+      expect(pi.service.abort).not.toHaveBeenCalled();
+    }
   });
 
-  it("rejects unauthorized tree commands", async () => {
-    const { bot, api } = setupBot();
+  it("silently drops updates with missing senders or chats", async () => {
+    const missingMessageSender = createTestUpdate({ message: { text: "/start" } });
+    delete missingMessageSender.message.from;
+    const missingMessageChat = createPhotoUpdate();
+    delete missingMessageChat.message.chat;
+    const missingCallbackSender = createCallbackUpdate("pi_abort");
+    delete missingCallbackSender.callback_query.from;
+    const missingCallbackChat = createCallbackUpdate("pi_abort");
+    delete missingCallbackChat.callback_query.message;
 
-    await bot.handleUpdate(
-      createTestUpdate({
-        message: { text: "/tree", from: { id: 999, is_bot: false, first_name: "Eve" } },
-      }),
-    );
-
-    expect(api.sendMessage).toHaveBeenCalledTimes(1);
-    expect(api.sendMessage.mock.calls[0]?.[1]).toBe("Unauthorized");
+    for (const update of [missingMessageSender, missingMessageChat, missingCallbackSender, missingCallbackChat]) {
+      const { bot, pi, api } = setupBot();
+      await bot.handleUpdate(update);
+      expectNoTelegramApiCalls(api);
+      expect(pi.service.prompt).not.toHaveBeenCalled();
+      expect(pi.service.abort).not.toHaveBeenCalled();
+    }
   });
+
+  it.each(["group", "supergroup", "channel"])(
+    "silently drops allowlisted %s chat messages, commands, callbacks, and media",
+    async (chatType) => {
+      const updates = [
+        createTestUpdate({ message: { text: "group prompt", chat: { id: ALLOWED_CHAT_ID, type: chatType } } }),
+        createTestUpdate({ message: { text: "/start", chat: { id: ALLOWED_CHAT_ID, type: chatType } } }),
+        createCallbackUpdate("pi_abort", {
+          callback_query: { message: { chat: { id: ALLOWED_CHAT_ID, type: chatType } } },
+        }),
+        createPhotoUpdate({ message: { chat: { id: ALLOWED_CHAT_ID, type: chatType } } }),
+      ];
+
+      for (const update of updates) {
+        const { bot, pi, api } = setupBot();
+        await bot.handleUpdate(update);
+        expectNoTelegramApiCalls(api);
+        expect(pi.service.prompt).not.toHaveBeenCalled();
+        expect(pi.service.abort).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it("handles /session", async () => {
     const { bot, api } = setupBot();
@@ -969,7 +1025,7 @@ describe("createBot", () => {
       createTestUpdate({
         message: {
           text: "/session",
-          chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+          chat: { id: ALLOWED_CHAT_ID, type: "private" },
           message_thread_id: 909,
         },
       }),
@@ -1006,7 +1062,7 @@ describe("createBot", () => {
       createTestUpdate({
         message: {
           text: "/abort",
-          chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+          chat: { id: ALLOWED_CHAT_ID, type: "private" },
           message_thread_id: 910,
         },
       }),
@@ -1110,7 +1166,7 @@ describe("createBot", () => {
       createTestUpdate({
         message: {
           text: "/sessions",
-          chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+          chat: { id: ALLOWED_CHAT_ID, type: "private" },
           message_thread_id: 101,
         },
       }),
@@ -1119,7 +1175,7 @@ describe("createBot", () => {
       createTestUpdate({
         message: {
           text: "/sessions",
-          chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+          chat: { id: ALLOWED_CHAT_ID, type: "private" },
           message_thread_id: 202,
         },
       }),
@@ -1132,7 +1188,7 @@ describe("createBot", () => {
       createCallbackUpdate("switch_0", {
         callback_query: {
           message: {
-            chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+            chat: { id: ALLOWED_CHAT_ID, type: "private" },
             message_thread_id: 101,
           },
         },
@@ -1142,7 +1198,7 @@ describe("createBot", () => {
       createCallbackUpdate("switch_0", {
         callback_query: {
           message: {
-            chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+            chat: { id: ALLOWED_CHAT_ID, type: "private" },
             message_thread_id: 202,
           },
         },
@@ -1169,7 +1225,7 @@ describe("createBot", () => {
       createTestUpdate({
         message: {
           text: "topic prompt",
-          chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+          chat: { id: ALLOWED_CHAT_ID, type: "private" },
           message_thread_id: 101,
         },
       }),
@@ -1200,7 +1256,7 @@ describe("createBot", () => {
       createTestUpdate({
         message: {
           text: "topic one prompt",
-          chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+          chat: { id: ALLOWED_CHAT_ID, type: "private" },
           message_thread_id: 101,
         },
       }),
@@ -1211,7 +1267,7 @@ describe("createBot", () => {
       createTestUpdate({
         message: {
           text: "topic two prompt",
-          chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+          chat: { id: ALLOWED_CHAT_ID, type: "private" },
           message_thread_id: 202,
         },
       }),
@@ -2801,7 +2857,7 @@ describe("createBot", () => {
       createTestUpdate({
         message: {
           text: "/pick",
-          chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+          chat: { id: ALLOWED_CHAT_ID, type: "private" },
           message_thread_id: 101,
         },
       }),
@@ -2817,7 +2873,7 @@ describe("createBot", () => {
       createCallbackUpdate(selectCallback!, {
         callback_query: {
           message: {
-            chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+            chat: { id: ALLOWED_CHAT_ID, type: "private" },
           },
         },
       }),
@@ -3324,14 +3380,14 @@ describe("createBot", () => {
     await bot.handleUpdate(createTestUpdate({
       message: {
         text: "first prompt",
-        chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+        chat: { id: ALLOWED_CHAT_ID, type: "private" },
         message_thread_id: 909,
       },
     }));
     await bot.handleUpdate(createTestUpdate({
       message: {
         text: "second prompt",
-        chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+        chat: { id: ALLOWED_CHAT_ID, type: "private" },
         message_thread_id: 909,
       },
     }));
@@ -3365,7 +3421,7 @@ describe("createBot", () => {
     await bot.handleUpdate(createTestUpdate({
       message: {
         text: "/model",
-        chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+        chat: { id: ALLOWED_CHAT_ID, type: "private" },
         message_thread_id: 910,
       },
     }));
@@ -3404,7 +3460,7 @@ describe("createBot", () => {
     const topicMessage = (text: string) => createTestUpdate({
       message: {
         text,
-        chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+        chat: { id: ALLOWED_CHAT_ID, type: "private" },
         message_thread_id: 911,
       },
     });

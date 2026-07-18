@@ -413,12 +413,7 @@ export function createBot(config: TelePiConfig, sessionRegistry: PiSessionRegist
 
   bot.use(async (ctx, next) => {
     const fromId = ctx.from?.id;
-    if (!fromId || !config.telegramAllowedUserIdSet.has(fromId)) {
-      if (ctx.callbackQuery) {
-        await ctx.answerCallbackQuery({ text: "Unauthorized" }).catch(() => {});
-      } else if (ctx.chat) {
-        await safeReply(ctx, escapeHTML("Unauthorized"), { fallbackText: "Unauthorized" });
-      }
+    if (fromId === undefined || !config.telegramAllowedUserIdSet.has(fromId) || ctx.chat?.type !== "private") {
       return;
     }
 

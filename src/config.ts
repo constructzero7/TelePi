@@ -35,9 +35,9 @@ const DEFAULT_PROMPT_INBOX_INTERVAL_MS = 60_000;
 const MIN_PROMPT_INBOX_INTERVAL_MS = 1_000;
 
 export function loadConfig(): TelePiConfig {
-  const envPath = getConfigEnvPathInfo().resolvedPath;
-  if (envPath) {
-    loadEnvFile(envPath);
+  const envPathInfo = getConfigEnvPathInfo();
+  if (envPathInfo.resolvedPath && envPathInfo.source !== "missing") {
+    loadEnvFile(envPathInfo.resolvedPath, envPathInfo.source);
   }
 
   const telegramBotToken = requireEnv("TELEGRAM_BOT_TOKEN");
@@ -126,7 +126,10 @@ function isRunningInDocker(): boolean {
   return existsSync("/.dockerenv") || process.env.container === "docker";
 }
 
-function loadEnvFile(envPath: string): void {
+function loadEnvFile(
+  envPath: string,
+  source: Exclude<TelePiConfigPathSource, "missing">,
+): void {
   if (!existsSync(envPath)) {
     return;
   }
@@ -147,7 +150,15 @@ function loadEnvFile(envPath: string): void {
     const key = normalized.slice(0, separatorIndex).trim();
     let value = normalized.slice(separatorIndex + 1).trim();
 
-    if (!key || process.env[key] !== undefined) {
+    if (!key) {
+      continue;
+    }
+
+    const processValue = process.env[key];
+    if (processValue !== undefined && processValue.length > 0) {
+      console.warn(
+        `Process environment variable ${key} shadows an assignment from the ${source} config source.`,
+      );
       continue;
     }
 
