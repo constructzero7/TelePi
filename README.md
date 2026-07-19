@@ -43,16 +43,19 @@ telepi status
 
 TelePi gives Telegram access to a coding agent, so it is designed to stay private by default:
 
-- **Telegram user allowlist:** only IDs in `TELEGRAM_ALLOWED_USER_IDS` can interact with the bot.
+- **Private-chat allowlist:** TelePi accepts bot interaction only in private chats from IDs in `TELEGRAM_ALLOWED_USER_IDS`.
+- **Silent rejection:** updates from unauthorized users and non-private chats are dropped without a reply.
 - **Workspace-scoped execution:** Pi tools are created for the active workspace and re-scoped when you switch sessions.
 - **Local user service:** installed mode runs under your own macOS/Linux user account, not as a public server.
-- **No public bot access when configured correctly:** anyone else who discovers the bot is rejected unless their Telegram user ID is allowlisted.
+- **No public bot access when configured correctly:** discovering the bot does not grant access without an allowlisted Telegram user ID.
 - **Docker support:** run TelePi in a non-root container with explicit read/write mounts if you want stronger filesystem isolation.
+
+> **Operator note:** deployments that previously used group chats must move to private chats; group updates no longer receive responses.
 
 ## Features
 
 - **Bi-directional hand-off**: Move sessions CLI → Telegram (`/handoff`) and back (`/handback`)
-- **Per-chat/topic sessions**: Every Telegram chat or forum topic gets its own Pi session, picker state, and retry history
+- **Private-chat sessions**: Every authorized private chat gets its own Pi session, picker state, and retry history
 - **Voice and image messages**: Send voice/audio for transcription, or photos/image documents as Pi image inputs
 - **Local or cloud transcription**: [Parakeet CoreML](https://github.com/sebastian-software/parakeet-coreml) on Apple Silicon, [Sherpa-ONNX Parakeet](https://k2-fsa.github.io/sherpa/onnx/) for Intel Macs (and as a CPU fallback), or OpenAI Whisper in the cloud
 - **Session tree navigation**: Browse, branch, and label your Pi session history with `/tree`, `/branch`, `/label`
@@ -92,7 +95,7 @@ The npm global install is the main path for TelePi on macOS (`launchd`) and Linu
    where `<userids>` uses the same comma-separated format as the config file, for example `123456789,987654321`.
 
    `telepi setup` will:
-   - create or update `~/.config/telepi/config.env`
+   - create or update `~/.config/telepi/config.env` and remediate its permissions to owner-only mode `0600`
    - preserve any existing optional config values already present in that file
    - on macOS, install/update `~/Library/LaunchAgents/com.telepi.plist`
    - on Linux, install/update `~/.config/systemd/user/telepi.service` and run `systemctl --user daemon-reload && systemctl --user enable --now telepi.service`
@@ -129,7 +132,11 @@ Message a helper bot such as [@userinfobot](https://t.me/userinfobot) and copy t
 
 ### Bot does not respond
 
-Run `telepi status` first. Then check that the token is correct, your numeric user ID is allowlisted, you messaged the right bot, and you do not have a second TelePi process polling the same token. On macOS, logs are in `~/Library/Logs/TelePi/`; on Linux, use `journalctl --user -u telepi.service -f`.
+Run `telepi status` first. Then check that the token is correct, your numeric user ID is allowlisted, and you messaged the right bot in a private chat. TelePi silently ignores group chats and unauthorized users. On macOS, logs are in `~/Library/Logs/TelePi/`; on Linux, use `journalctl --user -u telepi.service -f`.
+
+### TelePi reports that it is already running
+
+A singleton lock blocks a second TelePi process. If `~/.config/telepi/telepi.lock` remains after a crash, remove it only after confirming that no TelePi process is running.
 
 ### Pi auth missing
 
@@ -200,7 +207,7 @@ node dist/cli.js start
 | `/branch <id>` | Navigate to a specific entry ID (with confirmation) |
 | `/label [args]` | Add or clear labels on entries for easy reference |
 
-Sessions, inline keyboards, and `/retry` state are isolated per Telegram chat/topic, so forum topics can be used independently without colliding with each other.
+Sessions, inline keyboards, and `/retry` state are isolated per authorized private chat.
 
 `/commands` now opens a mobile-friendly inline picker with pagination plus `All`, `TelePi`, and `Pi` filters. Tapping a TelePi entry runs the built-in command immediately, and tapping a Pi entry forwards the slash command into the active Pi session. Telegram-compatible discovered Pi commands (for example `/review` or `/compact`) are also synced into Telegram's native slash-command interface for the current chat. Commands that Telegram cannot represent, such as `/skill:browser-tools`, stay available through the picker and by manual typing.
 
@@ -494,7 +501,8 @@ Installed mode (`telepi setup`) creates or manages these user-level files:
 
 ```text
 ~/.config/telepi/
-└── config.env                     ← generated from .env.example and updated by telepi setup
+├── config.env                     ← generated/updated by telepi setup with mode 0600
+└── telepi.lock                    ← singleton process lock (created while TelePi runs)
 
 ~/Library/LaunchAgents/            (macOS)
 └── com.telepi.plist              ← launchd service generated by telepi setup
@@ -602,12 +610,14 @@ The compose file:
 
 ## Security Notes
 
-- Only Telegram user IDs in `TELEGRAM_ALLOWED_USER_IDS` can interact with the bot
+- TelePi accepts interaction only in private chats from IDs in `TELEGRAM_ALLOWED_USER_IDS`; unauthorized and non-private updates are silently dropped without a reply
+- Deployments that previously used group chats must move to private chats because group updates no longer receive responses
 - Pi tools are scoped to the workspace via `createCodingTools(workspace)` and re-scoped on session switch
 - The `/handoff` extension only shuts down Pi CLI if TelePi launches or restarts successfully
 - URL sanitization blocks `javascript:` and other unsafe protocols in formatted output
 - Shell commands in `/handback` use `spawnSync` (no shell interpretation) for clipboard copy
 - Voice files are downloaded to a temporary directory and deleted immediately after transcription
+- Prompt diagnostics log only an allowlisted error class/code/status and a bounded, truncated context key; raw prompt text and raw error-message payloads are not logged
 
 ## Architecture
 

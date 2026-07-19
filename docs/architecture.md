@@ -11,6 +11,8 @@ Grammy bot (`src/bot.ts`)
   ├─ transport helpers (`src/bot/telegram-transport.ts`)
   ├─ rendering helpers (`src/bot/message-rendering.ts`)
   ├─ prompt execution (`src/bot/prompt-handler.ts`)
+  ├─ per-context task runner (`src/bot/chat-task-runner.ts`)
+  ├─ prompt-safe diagnostics (`src/bot/prompt-diagnostics.ts`)
   ├─ chat-local state (`src/bot/chat-state.ts`)
   ├─ extension dialogs (`src/bot/extension-dialogs.ts`)
   └─ grouped command handlers (`src/bot/commands/*`)
@@ -23,6 +25,14 @@ Pi session layer (`src/pi-session.ts`)
         ↓
 Pi SDK + workspace-scoped tools
 ```
+
+## Runtime lifecycle
+
+### `src/index.ts`
+Acquires the singleton lock before initialization and coordinates shutdown. Shutdown is awaited and idempotent: concurrent triggers share one promise, wait for initialization to settle, then stop the bot, dispose the session registry, and release the lock.
+
+### `src/singleton-lock.ts`
+Creates the process lock atomically with exclusive creation and mode `0600`. Existing locks are recovered only after repeated ownership/identity checks and a definitively dead PID; unreadable, changed, or unknown-liveness locks fail closed. Release removes the file only when its owner token and file identity still match the acquired lock.
 
 ## Bot module layout
 
@@ -81,6 +91,12 @@ Owns the prompt execution lifecycle:
 - text streaming + debounced edits
 - tool status rendering
 - final response/error finalization
+
+### `src/bot/chat-task-runner.ts`
+Starts detached prompt tasks while enforcing one running task per session context. It pairs processing-state begin/end cleanup and routes uncaught task failures through the supplied error callback.
+
+### `src/bot/prompt-diagnostics.ts`
+Builds prompt-safe error diagnostics from allowlisted error class/code/status fields plus a context key truncated to 80 characters. Raw error messages, raw error objects, and prompt text are excluded from diagnostic output.
 
 ### `src/bot/commands/*`
 Grouped command handlers split by concern:
