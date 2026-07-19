@@ -115,13 +115,13 @@ export function registerTreeCallbacks(deps: {
       return;
     }
 
-    await ctx.answerCallbackQuery({ text: options?.busyText ?? "Navigating..." });
-    pendingTreeNavs.delete(contextKey);
-    pendingBranchButtons.delete(contextKey);
-    clearPendingTreeView(contextKey);
-
     beginSwitching(target);
     try {
+      await ctx.answerCallbackQuery({ text: options?.busyText ?? "Navigating..." });
+      pendingTreeNavs.delete(contextKey);
+      pendingBranchButtons.delete(contextKey);
+      clearPendingTreeView(contextKey);
+
       const result = options?.summarize
         ? await piSession.navigateTree(entryId, { summarize: true })
         : await piSession.navigateTree(entryId);

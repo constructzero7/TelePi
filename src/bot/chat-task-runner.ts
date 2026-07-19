@@ -12,7 +12,7 @@ export interface ChatTaskRunner {
 export function createChatTaskRunner(deps: {
   beginProcessing: (target: PiSessionContext, promptText: string) => void;
   endProcessing: (target: PiSessionContext) => void;
-  onTaskError: (error: unknown, target: PiSessionContext, promptText: string) => void;
+  onTaskError: (error: unknown, target: PiSessionContext) => void;
 }): ChatTaskRunner {
   const runningContexts = new Set<string>();
   const pendingTasks = new Set<Promise<void>>();
@@ -32,7 +32,7 @@ export function createChatTaskRunner(deps: {
         try {
           await task();
         } catch (error) {
-          deps.onTaskError(error, target, promptText);
+          deps.onTaskError(error, target);
         } finally {
           runningContexts.delete(contextKey);
           deps.endProcessing(target);

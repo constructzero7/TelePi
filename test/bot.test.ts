@@ -662,6 +662,20 @@ async function nextTick(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+function createDeferred<T = void>(): {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (error: unknown) => void;
+} {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
 function getReplyMarkupData(api: ReturnType<typeof setupBot>["api"], callIndex = 0): string[] {
   const markup = api.sendMessage.mock.calls[callIndex]?.[2]?.reply_markup;
   return markup?.inline_keyboard?.flat().map((button: any) => button.callback_data) ?? [];
@@ -897,6 +911,47 @@ describe("createBot", () => {
     switched.api.sendMessage.mockClear();
     await switched.bot.handleUpdate(createTestUpdate({ message: { text: "/retry" } }));
     expect(switched.api.sendMessage.mock.calls[0]?.[1]).toContain("Nothing to retry yet");
+  });
+
+  it("redacts prompt contents and derivatives from detached failure logs and cleans up typing", async () => {
+    const secretPrompt = "Fictional secret phrase: violet-orbit-7391";
+    const encodedPrompt = Buffer.from(secretPrompt).toString("base64");
+    const setupError = Object.assign(
+      new Error(`upstream request failed; prompt=${secretPrompt}; encoded=${encodedPrompt}`),
+      { code: "E_UPSTREAM", status: 503 },
+    );
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval");
+
+    try {
+      const { bot } = setupBot({
+        piSessionOverrides: {
+          bindExtensions: vi.fn().mockRejectedValue(setupError),
+        },
+      });
+
+      await bot.handleUpdate(createTestUpdate({ message: { text: secretPrompt } }));
+      await vi.waitFor(() =>
+        expect(consoleError).toHaveBeenCalledWith(
+          "Detached prompt task failed",
+          expect.any(String),
+        ),
+      );
+
+      const logged = consoleError.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(logged).toContain("Detached prompt task failed");
+      expect(logged).toContain(`\"contextKey\":\"${ALLOWED_CHAT_ID}::root\"`);
+      expect(logged).toContain('\"errorClass\":\"Error\"');
+      expect(logged).toContain('\"code\":\"E_UPSTREAM\"');
+      expect(logged).toContain('\"status\":503');
+      expect(logged).not.toContain(secretPrompt);
+      expect(logged).not.toContain(encodedPrompt);
+      expect(logged).not.toContain(setupError.message);
+      expect(clearIntervalSpy).toHaveBeenCalled();
+    } finally {
+      clearIntervalSpy.mockRestore();
+      consoleError.mockRestore();
+    }
   });
 
   it("can retry failed prompts and prompts started from voice transcription", async () => {
@@ -3904,6 +3959,149 @@ describe("createBot", () => {
 
     expect(api.editMessageText.mock.calls.at(-1)?.[2]).toContain("Failed:");
     expect(api.editMessageText.mock.calls.at(-1)?.[2]).toContain("create exploded");
+  });
+
+  it("locks direct session, new-session, handback, model creation, and prompt mutations before their first await", async () => {
+    const directSwitchGate = createDeferred();
+    const directSwitch = setupBot({
+      piSessionOverrides: {
+        resolveSessionReference: vi.fn(async () => {
+          await directSwitchGate.promise;
+          return { id: "s1", path: "/s1.jsonl", cwd: "/workspace/A", matchType: "path" as const };
+        }),
+      },
+    });
+    const directPending = directSwitch.bot.handleUpdate(createTestUpdate({ message: { text: "/switch s1" } }));
+    await nextTick();
+    await directSwitch.bot.handleUpdate(createTestUpdate({ message: { text: "/handback" } }));
+    expect(directSwitch.pi.service.handback).not.toHaveBeenCalled();
+    expect(directSwitch.api.sendMessage.mock.calls.at(-1)?.[1]).toContain("Cannot hand back");
+    directSwitchGate.resolve();
+    await directPending;
+
+    const newGate = createDeferred<string[]>();
+    const directNew = setupBot({
+      piSessionOverrides: { listWorkspaces: vi.fn().mockReturnValue(newGate.promise) },
+    });
+    const newPending = directNew.bot.handleUpdate(createTestUpdate({ message: { text: "/new" } }));
+    await nextTick();
+    await directNew.bot.handleUpdate(createTestUpdate({ message: { text: "/handback" } }));
+    expect(directNew.pi.service.handback).not.toHaveBeenCalled();
+    newGate.resolve(["/workspace/A", "/workspace/B"]);
+    await newPending;
+
+    const handbackGate = createDeferred<{ sessionFile: string; workspace: string }>();
+    const handback = setupBot({
+      piSessionOverrides: { handback: vi.fn().mockReturnValue(handbackGate.promise) },
+    });
+    const handbackPending = handback.bot.handleUpdate(createTestUpdate({ message: { text: "/handback" } }));
+    await nextTick();
+    await handback.bot.handleUpdate(createTestUpdate({ message: { text: "/new" } }));
+    expect(handback.pi.service.listWorkspaces).not.toHaveBeenCalled();
+    handbackGate.resolve({ sessionFile: "/tmp/test.jsonl", workspace: "/workspace" });
+    await handbackPending;
+
+    const modelGate = createDeferred<{ info: PiSessionInfo; created: boolean }>();
+    const model = setupBot({
+      piSessionOverrides: {
+        hasActiveSession: vi.fn().mockReturnValue(false),
+        newSession: vi.fn().mockReturnValue(modelGate.promise),
+      },
+    });
+    const modelPending = model.bot.handleUpdate(createTestUpdate({ message: { text: "/model" } }));
+    await nextTick();
+    await model.bot.handleUpdate(createTestUpdate({ message: { text: "/handback" } }));
+    expect(model.pi.service.handback).not.toHaveBeenCalled();
+    modelGate.reject(new Error("expected model creation failure"));
+    await modelPending;
+    await model.bot.handleUpdate(createTestUpdate({ message: { text: "/new" } }));
+    expect(model.pi.service.listWorkspaces).toHaveBeenCalledTimes(1);
+
+    const promptGate = createDeferred<{ info: PiSessionInfo; created: boolean }>();
+    const prompt = setupBot({
+      piSessionOverrides: {
+        hasActiveSession: vi.fn().mockReturnValue(false),
+        newSession: vi.fn().mockReturnValue(promptGate.promise),
+      },
+    });
+    await prompt.bot.handleUpdate(createTestUpdate({ message: { text: "create implicitly" } }));
+    await nextTick();
+    await prompt.bot.handleUpdate(createTestUpdate({ message: { text: "/handback" } }));
+    expect(prompt.pi.service.handback).not.toHaveBeenCalled();
+    promptGate.reject(new Error("expected prompt creation failure"));
+    await nextTick();
+  });
+
+  it("locks saved-session, workspace, tree, and model callbacks before callback acknowledgement", async () => {
+    const cases: Array<{
+      prepare: (fixture: ReturnType<typeof setupBot>) => Promise<void>;
+      callback: string;
+      mutation: (fixture: ReturnType<typeof setupBot>) => ReturnType<typeof vi.fn>;
+    }> = [
+      {
+        prepare: async (fixture) => await fixture.bot.handleUpdate(createTestUpdate({ message: { text: "/sessions" } })),
+        callback: "switch_0",
+        mutation: (fixture) => fixture.pi.service.switchSession as ReturnType<typeof vi.fn>,
+      },
+      {
+        prepare: async (fixture) => await fixture.bot.handleUpdate(createTestUpdate({ message: { text: "/new" } })),
+        callback: "newws_0",
+        mutation: (fixture) => fixture.pi.service.newSession as ReturnType<typeof vi.fn>,
+      },
+      {
+        prepare: async (fixture) => {
+          await fixture.bot.handleUpdate(createTestUpdate({ message: { text: "/tree" } }));
+          await fixture.bot.handleUpdate(createCallbackUpdate("tree_nav_branch111"));
+        },
+        callback: "tree_go_branch111",
+        mutation: (fixture) => fixture.pi.service.navigateTree as ReturnType<typeof vi.fn>,
+      },
+      {
+        prepare: async (fixture) => await fixture.bot.handleUpdate(createTestUpdate({ message: { text: "/model" } })),
+        callback: "model_0",
+        mutation: (fixture) => fixture.pi.service.setModel as ReturnType<typeof vi.fn>,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const fixture = setupBot();
+      await testCase.prepare(fixture);
+      fixture.api.answerCallbackQuery.mockClear();
+      const answerGate = createDeferred<void>();
+      fixture.api.answerCallbackQuery.mockReturnValueOnce(answerGate.promise);
+      const pending = fixture.bot.handleUpdate(createCallbackUpdate(testCase.callback));
+      await nextTick();
+      await fixture.bot.handleUpdate(createTestUpdate({ message: { text: "/handback" } }));
+      expect(fixture.pi.service.handback).not.toHaveBeenCalled();
+      expect(testCase.mutation(fixture)).not.toHaveBeenCalled();
+      answerGate.resolve();
+      await pending;
+      expect(testCase.mutation(fixture)).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("keeps switching state independent by topic and clears it after cancellation", async () => {
+    const gate = createDeferred<string[]>();
+    const firstTopic = makeContextKey(ALLOWED_CHAT_ID, 101);
+    const secondTopic = makeContextKey(ALLOWED_CHAT_ID, 202);
+    const { bot, registry } = setupBot({
+      perContextSessionOverrides: {
+        [firstTopic]: { listWorkspaces: vi.fn().mockReturnValue(gate.promise) },
+        [secondTopic]: { listWorkspaces: vi.fn().mockResolvedValue(["/workspace/B"]) },
+      },
+    });
+    const first = bot.handleUpdate(createTestUpdate({
+      message: { text: "/new", message_thread_id: 101 },
+    }));
+    await nextTick();
+    await bot.handleUpdate(createTestUpdate({ message: { text: "/new", message_thread_id: 202 } }));
+    expect(registry.getSession(ALLOWED_CHAT_ID, 202)?.service.newSession).toHaveBeenCalledTimes(1);
+    gate.resolve(["/workspace/A", "/workspace/C"]);
+    await first;
+
+    const retry = bot.handleUpdate(createTestUpdate({ message: { text: "/new", message_thread_id: 101 } }));
+    await retry;
+    expect(registry.getSession(ALLOWED_CHAT_ID, 101)?.service.listWorkspaces).toHaveBeenCalledTimes(2);
   });
 
   it("shows workspace, session, model, busy state, usage, and stats with /status", async () => {

@@ -43,6 +43,7 @@ import {
 import { createExtensionDialogManager } from "./bot/extension-dialogs.js";
 import { createBotChatState } from "./bot/chat-state.js";
 import { createChatTaskRunner } from "./bot/chat-task-runner.js";
+import { logSafePromptError } from "./bot/prompt-diagnostics.js";
 import {
   COMMAND_MENU_CALLBACK_PREFIX,
   isStaleCallbackQueryError,
@@ -423,15 +424,8 @@ export function createBot(config: TelePiConfig, sessionRegistry: PiSessionRegist
   const chatTaskRunner = createChatTaskRunner({
     beginProcessing: (target, promptText) => chatState.beginProcessing(target, promptText),
     endProcessing: (target) => chatState.endProcessing(target),
-    onTaskError: (error, target, promptText) => {
-      console.error(
-        "Detached prompt task failed",
-        JSON.stringify({
-          contextKey: getPiSessionContextKey(target),
-          promptText,
-          error: formatError(error),
-        }),
-      );
+    onTaskError: (error, target) => {
+      logSafePromptError("Detached prompt task failed", error, target);
     },
   });
 
@@ -548,6 +542,8 @@ export function createBot(config: TelePiConfig, sessionRegistry: PiSessionRegist
     getExistingSession,
     getOrCreateSession,
     isBusy,
+    beginSwitching: (target) => chatState.beginSwitching(target),
+    endSwitching: (target) => chatState.endSwitching(target),
     refreshChatScopedCommands,
     pendingModelPicks,
     pendingModelButtons,
@@ -908,13 +904,13 @@ export function createBot(config: TelePiConfig, sessionRegistry: PiSessionRegist
       return;
     }
 
-    const piSession = await getOrCreateSession(target);
-    await ctx.answerCallbackQuery({ text: "Switching..." });
-    pendingSessionPicks.delete(contextKey);
-    pendingSessionButtons.delete(contextKey);
-
     chatState.beginSwitching(target);
     try {
+      const piSession = await getOrCreateSession(target);
+      await ctx.answerCallbackQuery({ text: "Switching..." });
+      pendingSessionPicks.delete(contextKey);
+      pendingSessionButtons.delete(contextKey);
+
       const resolvedSession = await piSession.resolveSessionReference(sessions[index].path);
       const info = await piSession.switchSession(resolvedSession.path, resolvedSession.cwd);
       if (info.cancelled) {
@@ -988,13 +984,13 @@ export function createBot(config: TelePiConfig, sessionRegistry: PiSessionRegist
       return;
     }
 
-    const piSession = await getOrCreateSession(target);
-    await ctx.answerCallbackQuery({ text: "Creating session..." });
-    pendingWorkspacePicks.delete(contextKey);
-    pendingWorkspaceButtons.delete(contextKey);
-
     chatState.beginSwitching(target);
     try {
+      const piSession = await getOrCreateSession(target);
+      await ctx.answerCallbackQuery({ text: "Creating session..." });
+      pendingWorkspacePicks.delete(contextKey);
+      pendingWorkspaceButtons.delete(contextKey);
+
       const { info, created } = await piSession.newSession(workspaces[index]);
       if (!created) {
         const html = escapeHTML("New session was cancelled.");
@@ -1082,13 +1078,13 @@ export function createBot(config: TelePiConfig, sessionRegistry: PiSessionRegist
       return;
     }
 
-    await ctx.answerCallbackQuery({ text: "Switching model..." });
-    pendingModelPicks.delete(contextKey);
-    pendingModelButtons.delete(contextKey);
-    pendingModelExtraButtons.delete(contextKey);
-
     chatState.beginSwitching(target);
     try {
+      await ctx.answerCallbackQuery({ text: "Switching model..." });
+      pendingModelPicks.delete(contextKey);
+      pendingModelButtons.delete(contextKey);
+      pendingModelExtraButtons.delete(contextKey);
+
       const modelName = await piSession.setModel(models[index].provider, models[index].id, models[index].thinkingLevel);
       const html = `<b>Model switched to:</b> <code>${escapeHTML(modelName)}</code>`;
       const plainText = `Model switched to: ${modelName}`;

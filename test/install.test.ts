@@ -1,4 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -162,6 +171,7 @@ describe("install helpers", () => {
     expect(contents).toContain("# TOOL_VERBOSITY=summary");
     expect(contents).toContain("# OPENAI_API_KEY=sk-...");
     expect(contents).not.toContain("your-bot-token-here");
+    expect(statSync(context.configPath).mode & 0o777).toBe(0o600);
   });
 
   it("preserves optional config values when updating required setup values", async () => {
@@ -179,6 +189,7 @@ describe("install helpers", () => {
         "OPENAI_API_KEY=sk-existing",
       ].join("\n") + "\n",
     );
+    chmodSync(context.configPath, 0o644);
 
     const result = await ensureTelePiConfig(context, {
       telegramBotToken: "new-token",
@@ -194,6 +205,32 @@ describe("install helpers", () => {
     expect(contents).toContain("TELEPI_WORKSPACE=/new/workspace");
     expect(contents).toContain("TOOL_VERBOSITY=errors-only");
     expect(contents).toContain("OPENAI_API_KEY=sk-existing");
+    expect(statSync(context.configPath).mode & 0o777).toBe(0o600);
+  });
+
+  it("remediates broad permissions without rewriting an unchanged config", async () => {
+    const cliModuleUrl = pathToFileURL(path.join(packageRoot, "dist", "cli.js")).href;
+    const context = resolveTelePiInstallContext(cliModuleUrl);
+    const contents = [
+      "TELEGRAM_BOT_TOKEN=unchanged-token",
+      "TELEGRAM_ALLOWED_USER_IDS=111",
+      "TELEPI_WORKSPACE=/unchanged/workspace",
+      "OPENAI_API_KEY=fictional-secret-value",
+    ].join("\n") + "\n";
+
+    mkdirSync(path.dirname(context.configPath), { recursive: true });
+    writeFileSync(context.configPath, contents);
+    chmodSync(context.configPath, 0o666);
+
+    const result = await ensureTelePiConfig(context, {
+      telegramBotToken: "unchanged-token",
+      telegramAllowedUserIds: "111",
+      workspace: "/unchanged/workspace",
+    });
+
+    expect(result).toMatchObject({ created: false, updated: false });
+    expect(readFileSync(context.configPath, "utf8")).toBe(contents);
+    expect(statSync(context.configPath).mode & 0o777).toBe(0o600);
   });
 
   it("prompts for setup values in interactive mode when no args are provided", async () => {

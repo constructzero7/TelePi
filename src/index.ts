@@ -1,55 +1,148 @@
 import { createBot, registerCommands } from "./bot.js";
 import { loadConfig } from "./config.js";
 import { isEntrypoint } from "./entrypoint.js";
+import { getTelePiLockPath } from "./paths.js";
 import { PiSessionRegistry } from "./pi-session.js";
+import { acquireSingletonLock, type SingletonLock } from "./singleton-lock.js";
 
 const MAX_RESTART_ATTEMPTS = 5;
 const RESTART_DELAY_MS = 3000;
 
-export async function startBot(): Promise<void> {
-  let sessionRegistry: PiSessionRegistry | undefined;
-  let bot: ReturnType<typeof createBot> | undefined;
-  let shuttingDown = false;
+type TelePiBot = ReturnType<typeof createBot>;
+type SignalHandler = (signal: NodeJS.Signals) => void;
+
+export interface StartBotDependencies {
+  loadConfig: typeof loadConfig;
+  createSessionRegistry: typeof PiSessionRegistry.create;
+  createBot: typeof createBot;
+  registerCommands: typeof registerCommands;
+  acquireLock: (lockPath: string) => Promise<SingletonLock>;
+  getLockPath: () => string;
+  addSignalHandler: (signal: "SIGINT" | "SIGTERM", handler: SignalHandler) => () => void;
+  delay: (milliseconds: number) => Promise<void>;
+}
+
+const defaultDependencies: StartBotDependencies = {
+  loadConfig,
+  createSessionRegistry: (config) => PiSessionRegistry.create(config),
+  createBot,
+  registerCommands,
+  acquireLock: acquireSingletonLock,
+  getLockPath: getTelePiLockPath,
+  addSignalHandler: (signal, handler) => {
+    process.once(signal, handler);
+    return () => process.removeListener(signal, handler);
+  },
+  delay: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
+};
+
+export async function startBot(
+  overrides: Partial<StartBotDependencies> = {},
+): Promise<void> {
+  const dependencies: StartBotDependencies = { ...defaultDependencies, ...overrides };
+  let lock: SingletonLock | undefined;
+  let sessionRegistry: Awaited<ReturnType<typeof PiSessionRegistry.create>> | undefined;
+  let bot: TelePiBot | undefined;
+  let config: ReturnType<typeof loadConfig> | undefined;
   let restartAttempts = 0;
+  let shutdownPromise: Promise<void> | undefined;
+  const removeSignalHandlers: Array<() => void> = [];
+  let markInitializationSettled!: () => void;
+  const initializationSettled = new Promise<void>((resolve) => {
+    markInitializationSettled = resolve;
+  });
+
+  const shutdown = (reason: NodeJS.Signals | "startup failure" | "polling ended" | "polling failure"): Promise<void> => {
+    if (shutdownPromise) {
+      return shutdownPromise;
+    }
+
+    shutdownPromise = (async () => {
+      if (reason === "SIGINT" || reason === "SIGTERM") {
+        console.log(`Received ${reason}, shutting down TelePi...`);
+      }
+      await initializationSettled;
+      for (const removeHandler of removeSignalHandlers.splice(0)) {
+        removeHandler();
+      }
+
+      let cleanupError: unknown;
+      try {
+        try {
+          await Promise.resolve(bot?.stop());
+        } catch (error) {
+          cleanupError = error;
+        }
+
+        try {
+          await Promise.resolve(sessionRegistry?.dispose());
+          sessionRegistry = undefined;
+        } catch (error) {
+          cleanupError ??= error;
+        }
+      } finally {
+        try {
+          await lock?.release();
+          lock = undefined;
+        } catch (error) {
+          cleanupError ??= error;
+        }
+      }
+
+      if (reason === "SIGINT" || reason === "SIGTERM") {
+        console.log("TelePi stopped.");
+      }
+      if (cleanupError) {
+        throw cleanupError;
+      }
+    })();
+
+    return shutdownPromise;
+  };
+
+  const handleSignal: SignalHandler = (signal) => {
+    void shutdown(signal).catch((error) => {
+      console.error("Failed to shut down TelePi cleanly:", error);
+    });
+  };
 
   try {
-    const config = loadConfig();
-    sessionRegistry = await PiSessionRegistry.create(config);
-    bot = createBot(config, sessionRegistry);
-    await registerCommands(bot);
-
-    console.log("TelePi running");
-    console.log(`Default workspace: ${config.workspace}`);
-    if (config.piSessionPath) {
-      console.log(`Bootstrap session: ${config.piSessionPath}`);
+    try {
+      removeSignalHandlers.push(
+        dependencies.addSignalHandler("SIGINT", handleSignal),
+        dependencies.addSignalHandler("SIGTERM", handleSignal),
+      );
+      lock = await dependencies.acquireLock(dependencies.getLockPath());
+      if (!shutdownPromise) {
+        config = dependencies.loadConfig();
+      }
+      if (!shutdownPromise) {
+        sessionRegistry = await dependencies.createSessionRegistry(config!);
+      }
+      if (!shutdownPromise) {
+        bot = dependencies.createBot(config!, sessionRegistry!);
+      }
+      if (!shutdownPromise) {
+        await dependencies.registerCommands(bot!);
+      }
+    } finally {
+      markInitializationSettled();
     }
-  } catch (error) {
-    sessionRegistry?.dispose();
-    throw error;
-  }
 
-  const disposeSessions = () => {
-    sessionRegistry?.dispose();
-    sessionRegistry = undefined;
-  };
-
-  const shutdown = (signal: NodeJS.Signals) => {
-    if (shuttingDown) {
+    if (shutdownPromise) {
+      await shutdownPromise;
       return;
     }
-    shuttingDown = true;
 
-    console.log(`Received ${signal}, shutting down TelePi...`);
-    bot?.stop();
-
-    setTimeout(() => {
-      disposeSessions();
-      console.log("TelePi stopped.");
-    }, 500);
-  };
-
-  process.once("SIGINT", () => shutdown("SIGINT"));
-  process.once("SIGTERM", () => shutdown("SIGTERM"));
+    console.log("TelePi running");
+    console.log(`Default workspace: ${config!.workspace}`);
+    if (config!.piSessionPath) {
+      console.log(`Bootstrap session: ${config!.piSessionPath}`);
+    }
+  } catch (error) {
+    await shutdown("startup failure").catch(() => {});
+    throw error;
+  }
 
   async function startPolling(): Promise<void> {
     try {
@@ -60,22 +153,26 @@ export async function startBot(): Promise<void> {
         },
       });
     } catch (error) {
-      if (shuttingDown) {
+      if (shutdownPromise) {
+        await shutdownPromise;
         return;
       }
 
       const message = error instanceof Error ? error.message : String(error);
       const is409 = message.includes("409") || message.includes("Conflict");
-
       if (is409 && restartAttempts < MAX_RESTART_ATTEMPTS) {
         restartAttempts++;
         console.warn(`Polling error (attempt ${restartAttempts}/${MAX_RESTART_ATTEMPTS}): ${message}`);
         console.warn(`Restarting polling in ${RESTART_DELAY_MS / 1000}s...`);
-        await new Promise((resolve) => setTimeout(resolve, RESTART_DELAY_MS));
-        return startPolling();
+        await dependencies.delay(RESTART_DELAY_MS);
+        if (!shutdownPromise) {
+          return startPolling();
+        }
+        await shutdownPromise;
+        return;
       }
 
-      disposeSessions();
+      await shutdown("polling failure").catch(() => {});
       throw error;
     }
   }
@@ -83,9 +180,7 @@ export async function startBot(): Promise<void> {
   try {
     await startPolling();
   } finally {
-    if (!shuttingDown) {
-      disposeSessions();
-    }
+    await shutdown("polling ended");
   }
 }
 

@@ -31,6 +31,10 @@ export function getDefaultTelePiConfigPath(homeDirectory: string = getHomeDirect
   return path.join(homeDirectory, DEFAULT_CONFIG_DIRNAME, DEFAULT_CONFIG_FILENAME);
 }
 
+export function getTelePiLockPath(homeDirectory: string = getHomeDirectory()): string {
+  return path.join(path.dirname(getDefaultTelePiConfigPath(homeDirectory)), "telepi.lock");
+}
+
 /**
  * Returns the default systemd user directory path.
  * Typically ~/.config/systemd/user on Linux.

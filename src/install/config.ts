@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { stdin as processStdin, stdout as processStdout } from "node:process";
 import { createInterface } from "node:readline/promises";
@@ -110,10 +110,16 @@ export async function ensureTelePiConfig(
   const nextContents = buildTelePiConfigContents(previousContents, nextValues);
   const updated = !configExists || nextContents !== previousContents;
 
+  if (configExists) {
+    chmodSync(context.configPath, 0o600);
+  }
+
   if (updated) {
     mkdirSync(path.dirname(context.configPath), { recursive: true });
-    writeFileSync(context.configPath, nextContents, "utf8");
+    writeFileSync(context.configPath, nextContents, { encoding: "utf8", mode: 0o600 });
   }
+
+  chmodSync(context.configPath, 0o600);
 
   return {
     created: !configExists,

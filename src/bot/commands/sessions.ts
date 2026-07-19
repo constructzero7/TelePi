@@ -64,12 +64,12 @@ export function createSessionCommandHandlers(deps: {
       return;
     }
 
-    const piSession = await getOrCreateSession(target);
     const rawText = commandText ?? ctx.message?.text ?? "";
     const sessionReference = rawText.replace(/^\/(?:sessions|switch)(?:@\w+)?\s*/, "").trim();
     if (sessionReference) {
       beginSwitching(target);
       try {
+        const piSession = await getOrCreateSession(target);
         const resolvedSession = await piSession.resolveSessionReference(sessionReference);
         const info = await piSession.switchSession(resolvedSession.path, resolvedSession.cwd);
         if (info.cancelled) {
@@ -104,6 +104,7 @@ export function createSessionCommandHandlers(deps: {
       return;
     }
 
+    const piSession = await getOrCreateSession(target);
     const allSessions = await piSession.listAllSessions();
     if (allSessions.length === 0) {
       await safeReply(ctx, escapeHTML("No saved sessions found."), {
@@ -146,11 +147,12 @@ export function createSessionCommandHandlers(deps: {
       return;
     }
 
-    const piSession = await getOrCreateSession(target);
-    const workspaces = await piSession.listWorkspaces();
+    beginSwitching(target);
+    try {
+      const piSession = await getOrCreateSession(target);
+      const workspaces = await piSession.listWorkspaces();
 
-    if (workspaces.length <= 1) {
-      try {
+      if (workspaces.length <= 1) {
         const { info, created } = await piSession.newSession();
         if (!created) {
           await safeReply(ctx, escapeHTML("New session was cancelled."), {
@@ -166,32 +168,34 @@ export function createSessionCommandHandlers(deps: {
         const html = `<b>New session created.</b>\n\n${renderSessionInfoHTML(info)}`;
         await safeReply(ctx, html, { fallbackText: plainText }, target);
         await surfaceStartupErrorDiagnostics(ctx, target, info);
-      } catch (error) {
-        const failure = renderFailedText(error);
-        await safeReply(ctx, failure.text, {
-          fallbackText: failure.fallbackText,
-          parseMode: failure.parseMode,
-        }, target);
+        return;
       }
-      return;
+
+      pendingWorkspacePicks.set(contextKey, workspaces);
+      const currentWorkspace = piSession.getCurrentWorkspace();
+      const workspaceButtons = workspaces.map((workspace, index) => {
+        const shortName = getWorkspaceShortName(workspace);
+        const prefix = workspace === currentWorkspace ? "📂 " : "📁 ";
+        return {
+          label: `${prefix}${shortName}`,
+          callbackData: `newws_${index}`,
+        };
+      });
+      pendingWorkspaceButtons.set(contextKey, workspaceButtons);
+
+      await safeReply(ctx, "<b>Select workspace for new session:</b>", {
+        fallbackText: "Select workspace for new session:",
+        replyMarkup: buildKeyboard(workspaceButtons, 0, "newws"),
+      }, target);
+    } catch (error) {
+      const failure = renderFailedText(error);
+      await safeReply(ctx, failure.text, {
+        fallbackText: failure.fallbackText,
+        parseMode: failure.parseMode,
+      }, target);
+    } finally {
+      endSwitching(target);
     }
-
-    pendingWorkspacePicks.set(contextKey, workspaces);
-    const currentWorkspace = piSession.getCurrentWorkspace();
-    const workspaceButtons = workspaces.map((workspace, index) => {
-      const shortName = getWorkspaceShortName(workspace);
-      const prefix = workspace === currentWorkspace ? "📂 " : "📁 ";
-      return {
-        label: `${prefix}${shortName}`,
-        callbackData: `newws_${index}`,
-      };
-    });
-    pendingWorkspaceButtons.set(contextKey, workspaceButtons);
-
-    await safeReply(ctx, "<b>Select workspace for new session:</b>", {
-      fallbackText: "Select workspace for new session:",
-      replyMarkup: buildKeyboard(workspaceButtons, 0, "newws"),
-    }, target);
   };
 
   const handleHandbackCommand = async (ctx: Context, target: PiSessionContext): Promise<void> => {
@@ -212,6 +216,7 @@ export function createSessionCommandHandlers(deps: {
       return;
     }
 
+    beginSwitching(target);
     try {
       const { sessionFile, workspace } = await piSession.handback();
       clearContextPickers(contextKey);
@@ -284,6 +289,8 @@ export function createSessionCommandHandlers(deps: {
         fallbackText: failure.fallbackText,
         parseMode: failure.parseMode,
       }, target);
+    } finally {
+      endSwitching(target);
     }
   };
 

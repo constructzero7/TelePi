@@ -11,6 +11,8 @@ export function createModelCommandHandlers(deps: {
   getExistingSession: (target: PiSessionContext) => PiSessionService | undefined;
   getOrCreateSession: (target: PiSessionContext) => Promise<PiSessionService>;
   isBusy: (target: PiSessionContext) => boolean;
+  beginSwitching: (target: PiSessionContext) => void;
+  endSwitching: (target: PiSessionContext) => void;
   refreshChatScopedCommands: (target: PiSessionContext, piSession: PiSessionService) => Promise<void>;
   pendingModelPicks: Map<string, PiSessionModelOption[]>;
   pendingModelButtons: Map<string, KeyboardItem[]>;
@@ -30,6 +32,8 @@ export function createModelCommandHandlers(deps: {
     getExistingSession,
     getOrCreateSession,
     isBusy,
+    beginSwitching,
+    endSwitching,
     refreshChatScopedCommands,
     pendingModelPicks,
     pendingModelButtons,
@@ -105,27 +109,43 @@ export function createModelCommandHandlers(deps: {
   const handleModelCommand = async (ctx: Context, target: PiSessionContext): Promise<void> => {
     const existing = getExistingSession(target);
     const hadActiveSession = existing?.hasActiveSession() === true;
-    const piSession = await getOrCreateSession(target);
 
-    if (!piSession.hasActiveSession()) {
-      try {
-        await piSession.newSession();
-      } catch (error) {
-        const failure = renderPrefixedError("Failed to create session", error);
-        await safeReply(ctx, failure.text, {
-          fallbackText: failure.fallbackText,
-          parseMode: failure.parseMode,
-        }, target);
-        return;
-      }
+    if (!hadActiveSession && isBusy(target)) {
+      await safeReply(ctx, escapeHTML("Cannot create a session while a prompt is running."), {
+        fallbackText: "Cannot create a session while a prompt is running.",
+      }, target);
+      return;
     }
 
     if (!hadActiveSession) {
-      await surfaceStartupErrorDiagnostics(ctx, target, piSession.getInfo());
+      beginSwitching(target);
     }
+    try {
+      const piSession = await getOrCreateSession(target);
+      if (!piSession.hasActiveSession()) {
+        try {
+          await piSession.newSession();
+        } catch (error) {
+          const failure = renderPrefixedError("Failed to create session", error);
+          await safeReply(ctx, failure.text, {
+            fallbackText: failure.fallbackText,
+            parseMode: failure.parseMode,
+          }, target);
+          return;
+        }
+      }
 
-    await refreshChatScopedCommands(target, piSession);
-    await renderModelPicker(ctx, target, piSession);
+      if (!hadActiveSession) {
+        await surfaceStartupErrorDiagnostics(ctx, target, piSession.getInfo());
+      }
+
+      await refreshChatScopedCommands(target, piSession);
+      await renderModelPicker(ctx, target, piSession);
+    } finally {
+      if (!hadActiveSession) {
+        endSwitching(target);
+      }
+    }
   };
 
   return {

@@ -396,8 +396,8 @@ export function formatMarkdownMessage(markdown: string): RenderedText {
       fallbackText: markdown,
       parseMode: "HTML",
     };
-  } catch (error) {
-    console.error("Failed to format Telegram HTML, falling back to plain text", error);
+  } catch {
+    console.error("Failed to format Telegram HTML, falling back to plain text");
     return {
       text: markdown,
       fallbackText: markdown,

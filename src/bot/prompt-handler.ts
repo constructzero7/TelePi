@@ -2,7 +2,7 @@ import { InlineKeyboard, type Bot, type Context } from "grammy";
 import type { SlashCommandInfo } from "@mariozechner/pi-coding-agent";
 import type { ImageContent } from "@mariozechner/pi-ai";
 
-import { formatError } from "../errors.js";
+import { logSafePromptError } from "./prompt-diagnostics.js";
 import {
   appendWithCap,
   buildStreamingPreview,
@@ -89,7 +89,7 @@ async function runPromptFlow(
   const slashCommands = preloadedSlashCommands;
   if (slashCommands) {
     void syncChatScopedCommands(target, slashCommands).catch((error) => {
-      console.error("Failed to sync chat-scoped Telegram commands", error);
+      logSafePromptError("Failed to sync chat-scoped Telegram commands", error, target);
     });
   } else {
     void refreshChatScopedCommands(target, piSession);
@@ -222,7 +222,7 @@ async function runPromptFlow(
     flushTimer = setTimeout(() => {
       flushTimer = undefined;
       void flushResponse().catch((error) => {
-        console.error("Failed to update Telegram response message", error);
+        logSafePromptError("Failed to update Telegram response message", error, target);
       });
     }, delay);
   };
@@ -238,7 +238,7 @@ async function runPromptFlow(
       });
     } catch (error) {
       if (!isMessageNotModifiedError(error)) {
-        console.error("Failed to clear Abort button", error);
+        logSafePromptError("Failed to clear Abort button", error, target);
       }
     }
   };
@@ -304,7 +304,10 @@ async function runPromptFlow(
     await deliverRenderedChunks(splitMarkdownForTelegram(finalText));
   };
 
-  await piSession.bindExtensions({
+  let unsubscribe: (() => void) | undefined;
+  let promptReady = false;
+  try {
+    await piSession.bindExtensions({
     commandContextActions: {
       waitForIdle: async () => {
         await piSession.getSession().agent.waitForIdle();
@@ -333,7 +336,7 @@ async function runPromptFlow(
           parseMode: rendered.parseMode,
           fallbackText: rendered.fallbackText,
         }).catch((error) => {
-          console.error("Failed to send extension notification", error);
+          logSafePromptError("Failed to send extension notification", error, target);
         });
       },
       select: (title, choices, dialogOptions) => extensionDialogs.openSelect(target, title, choices, dialogOptions),
@@ -346,12 +349,12 @@ async function runPromptFlow(
         parseMode: rendered.parseMode,
         fallbackText: rendered.fallbackText,
       }).catch((sendError) => {
-        console.error("Failed to send extension error", sendError);
+        logSafePromptError("Failed to send extension error", sendError, target);
       });
     },
   });
 
-  const unsubscribe = piSession.subscribe({
+    unsubscribe = piSession.subscribe({
     onTextDelta: (delta) => {
       accumulatedText += delta;
       if (!responseMessageId) {
@@ -360,7 +363,7 @@ async function runPromptFlow(
             scheduleFlush();
           })
           .catch((error) => {
-            console.error("Failed to send initial Telegram response message", error);
+            logSafePromptError("Failed to send initial Telegram response message", error, target);
           });
         return;
       }
@@ -402,7 +405,7 @@ async function runPromptFlow(
           });
         }
       })().catch((error) => {
-        console.error(`Failed to send tool start message for ${toolName}`, error);
+        logSafePromptError(`Failed to send tool start message for ${toolName}`, error, target);
       });
     },
     onToolUpdate: (toolCallId, partialResult) => {
@@ -437,7 +440,7 @@ async function runPromptFlow(
           parseMode: state.finalStatus.parseMode,
           fallbackText: state.finalStatus.fallbackText,
         }).catch((error) => {
-          console.error(`Failed to send tool error message for ${state.toolName}`, error);
+          logSafePromptError(`Failed to send tool error message for ${state.toolName}`, error, target);
         });
         return;
       }
@@ -450,17 +453,17 @@ async function runPromptFlow(
         parseMode: state.finalStatus.parseMode,
         fallbackText: state.finalStatus.fallbackText,
       }).catch((error) => {
-        console.error(`Failed to update tool message for ${state.toolName}`, error);
+        logSafePromptError(`Failed to update tool message for ${state.toolName}`, error, target);
       });
     },
     onAgentEnd: () => {
       void finalizeResponse().catch((error) => {
-        console.error("Failed to finalize Telegram response message", error);
+        logSafePromptError("Failed to finalize Telegram response message", error, target);
       });
     },
-  });
+    });
+    promptReady = true;
 
-  try {
     if (images && images.length > 0) {
       await piSession.prompt(userText, images);
     } else {
@@ -468,6 +471,10 @@ async function runPromptFlow(
     }
     await finalizeResponse();
   } catch (error) {
+    if (!promptReady) {
+      throw error;
+    }
+
     stopTyping();
     clearFlushTimer();
     if (responseMessagePromise) {
@@ -479,7 +486,7 @@ async function runPromptFlow(
     }
 
     if (finalized) {
-      console.error("Pi prompt error after finalization:", formatError(error));
+      logSafePromptError("Pi prompt error after finalization", error, target);
     } else {
       finalized = true;
 
@@ -488,13 +495,13 @@ async function runPromptFlow(
       try {
         await deliverRenderedChunks(chunks);
       } catch (telegramError) {
-        console.error("Failed to send error message to Telegram:", telegramError);
+        logSafePromptError("Failed to send error message to Telegram", telegramError, target);
       }
     }
   } finally {
     stopTyping();
     clearFlushTimer();
-    unsubscribe();
+    unsubscribe?.();
   }
 }
 

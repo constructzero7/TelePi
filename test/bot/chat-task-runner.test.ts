@@ -70,7 +70,7 @@ describe("chat task runner", () => {
     rejectTask(new Error("boom"));
     await flushMicrotasks();
 
-    expect(onTaskError).toHaveBeenCalledWith(expect.any(Error), ROOT_CONTEXT, "hello");
+    expect(onTaskError).toHaveBeenCalledWith(expect.any(Error), ROOT_CONTEXT);
     expect(onTaskError.mock.calls[0]?.[0]).toMatchObject({ message: "boom" });
     expect(endProcessing).toHaveBeenCalledWith(ROOT_CONTEXT);
     expect(runner.tryStartPrompt(ROOT_CONTEXT, "retry", vi.fn().mockResolvedValue(undefined))).toBe("started");
