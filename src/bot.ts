@@ -60,6 +60,7 @@ import {
 	registerTreeCallbacks,
 } from "./bot/tree-callbacks.js";
 import type { TelePiConfig } from "./config.js";
+import { formatError } from "./errors.js";
 import { escapeHTML } from "./format.js";
 import {
 	getPiSessionContextKey,
@@ -625,6 +626,8 @@ export function createBot(
 		getExistingSession,
 		getOrCreateSession,
 		isBusy,
+		beginSwitching: (target) => chatState.beginSwitching(target),
+		endSwitching: (target) => chatState.endSwitching(target),
 		refreshChatScopedCommands,
 		pendingModelPicks,
 		pendingModelButtons,

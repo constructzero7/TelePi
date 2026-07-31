@@ -1003,7 +1003,7 @@ describe("createBot", () => {
 			createTestUpdate({
 				message: {
 					text: "topic one retry",
-					chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+					chat: { id: ALLOWED_CHAT_ID, type: "private" },
 					message_thread_id: 101,
 				},
 			}),
@@ -1014,7 +1014,7 @@ describe("createBot", () => {
 			createTestUpdate({
 				message: {
 					text: "/retry",
-					chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+					chat: { id: ALLOWED_CHAT_ID, type: "private" },
 					message_thread_id: 202,
 				},
 			}),
@@ -1117,11 +1117,10 @@ describe("createBot", () => {
 			}),
 		);
 
-		expect(api.sendMessage).toHaveBeenCalledTimes(1);
-		expect(api.sendMessage.mock.calls[0]?.[1]).toBe("Unauthorized");
+		expect(api.sendMessage).not.toHaveBeenCalled();
 	});
 
-	it("rejects unauthorized callback queries without sending a chat message", async () => {
+	it("silently ignores unauthorized callback queries", async () => {
 		const { bot, api } = setupBot();
 
 		await bot.handleUpdate(
@@ -1130,9 +1129,7 @@ describe("createBot", () => {
 			}),
 		);
 
-		expect(api.answerCallbackQuery).toHaveBeenCalledWith("cb_1", {
-			text: "Unauthorized",
-		});
+		expect(api.answerCallbackQuery).not.toHaveBeenCalled();
 		expect(api.sendMessage).not.toHaveBeenCalled();
 	});
 
@@ -1148,8 +1145,7 @@ describe("createBot", () => {
 			}),
 		);
 
-		expect(api.sendMessage).toHaveBeenCalledTimes(1);
-		expect(api.sendMessage.mock.calls[0]?.[1]).toBe("Unauthorized");
+		expect(api.sendMessage).not.toHaveBeenCalled();
 	});
 
 	it("handles /session", async () => {
@@ -1168,7 +1164,7 @@ describe("createBot", () => {
 			createTestUpdate({
 				message: {
 					text: "/session",
-					chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+					chat: { id: ALLOWED_CHAT_ID, type: "private" },
 					message_thread_id: 909,
 				},
 			}),
@@ -1215,7 +1211,7 @@ describe("createBot", () => {
 			createTestUpdate({
 				message: {
 					text: "/abort",
-					chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+					chat: { id: ALLOWED_CHAT_ID, type: "private" },
 					message_thread_id: 910,
 				},
 			}),
@@ -1335,7 +1331,7 @@ describe("createBot", () => {
 			createTestUpdate({
 				message: {
 					text: "/sessions",
-					chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+					chat: { id: ALLOWED_CHAT_ID, type: "private" },
 					message_thread_id: 101,
 				},
 			}),
@@ -1344,7 +1340,7 @@ describe("createBot", () => {
 			createTestUpdate({
 				message: {
 					text: "/sessions",
-					chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+					chat: { id: ALLOWED_CHAT_ID, type: "private" },
 					message_thread_id: 202,
 				},
 			}),
@@ -1357,7 +1353,7 @@ describe("createBot", () => {
 			createCallbackUpdate("switch_0", {
 				callback_query: {
 					message: {
-						chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+						chat: { id: ALLOWED_CHAT_ID, type: "private" },
 						message_thread_id: 101,
 					},
 				},
@@ -1367,7 +1363,7 @@ describe("createBot", () => {
 			createCallbackUpdate("switch_0", {
 				callback_query: {
 					message: {
-						chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+						chat: { id: ALLOWED_CHAT_ID, type: "private" },
 						message_thread_id: 202,
 					},
 				},
@@ -1394,7 +1390,7 @@ describe("createBot", () => {
 			createTestUpdate({
 				message: {
 					text: "topic prompt",
-					chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+					chat: { id: ALLOWED_CHAT_ID, type: "private" },
 					message_thread_id: 101,
 				},
 			}),
@@ -1429,7 +1425,7 @@ describe("createBot", () => {
 			createTestUpdate({
 				message: {
 					text: "topic one prompt",
-					chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+					chat: { id: ALLOWED_CHAT_ID, type: "private" },
 					message_thread_id: 101,
 				},
 			}),
@@ -1440,7 +1436,7 @@ describe("createBot", () => {
 			createTestUpdate({
 				message: {
 					text: "topic two prompt",
-					chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+					chat: { id: ALLOWED_CHAT_ID, type: "private" },
 					message_thread_id: 202,
 				},
 			}),
@@ -3691,7 +3687,7 @@ describe("createBot", () => {
 			createTestUpdate({
 				message: {
 					text: "/pick",
-					chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+					chat: { id: ALLOWED_CHAT_ID, type: "private" },
 					message_thread_id: 101,
 				},
 			}),
@@ -3712,7 +3708,7 @@ describe("createBot", () => {
 			createCallbackUpdate(selectCallback!, {
 				callback_query: {
 					message: {
-						chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+						chat: { id: ALLOWED_CHAT_ID, type: "private" },
 					},
 				},
 			}),
@@ -4419,7 +4415,7 @@ describe("createBot", () => {
 			createTestUpdate({
 				message: {
 					text: "first prompt",
-					chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+					chat: { id: ALLOWED_CHAT_ID, type: "private" },
 					message_thread_id: 909,
 				},
 			}),
@@ -4428,7 +4424,7 @@ describe("createBot", () => {
 			createTestUpdate({
 				message: {
 					text: "second prompt",
-					chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+					chat: { id: ALLOWED_CHAT_ID, type: "private" },
 					message_thread_id: 909,
 				},
 			}),
@@ -4470,7 +4466,7 @@ describe("createBot", () => {
 			createTestUpdate({
 				message: {
 					text: "/model",
-					chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+					chat: { id: ALLOWED_CHAT_ID, type: "private" },
 					message_thread_id: 910,
 				},
 			}),
@@ -4528,7 +4524,7 @@ describe("createBot", () => {
 			createTestUpdate({
 				message: {
 					text,
-					chat: { id: ALLOWED_CHAT_ID, type: "supergroup" },
+					chat: { id: ALLOWED_CHAT_ID, type: "private" },
 					message_thread_id: 911,
 				},
 			});
@@ -4908,6 +4904,7 @@ describe("createBot", () => {
 				},
 				{ command: "handback", description: "Hand session back to Pi CLI" },
 				{ command: "abort", description: "Cancel current operation" },
+				{ command: "status", description: "Show workspace, session, model, and usage" },
 				{ command: "session", description: "Current session details" },
 				{
 					command: "sessions",
