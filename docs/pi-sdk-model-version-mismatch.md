@@ -75,3 +75,15 @@ after explicit approval may a dedicated bot/auth context and disposable
 workspace be used for a foreground 5.6 Telegram spike. That spike must confirm
 session creation, `/status`, `/model`, a resumed session, extension loading,
 and handback; it must not be the first migration gate.
+
+## Reconciliation record
+
+`feature/pi-sdk-upstream-reconcile` merged `upstream/main` at `60b5742` onto
+`e96a052`. Conflicts occurred in `src/bot.ts`, `src/bot/commands/basic.ts`,
+`src/bot/commands/sessions.ts`, `src/bot/prompt-handler.ts`,
+`src/bot/slash-command.ts`, and `test/bot.test.ts`. The resolution took the
+upstream Earendil imports and ModelRuntime-compatible structure, then retained
+the fork's `/status`, private-chat allowlist (silent rejection), safe detached
+prompt diagnostics, and session-switch lifecycle guards. The bot tests were
+updated so formerly forum-shaped fixtures represent the supported private-chat
+policy, and unauthorized updates assert silent rejection.
