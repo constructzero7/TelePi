@@ -1,60 +1,77 @@
 # Pi SDK Model-Version Mismatch
 
-**Observed:** July 30, 2026
+**Observed:** July 30, 2026 (operator report)
 
-## Summary
+## Scope and current state
 
-The interactive Pi CLI and TelePi are using different Pi packages and model
-registries:
+The original mismatch applied to this local fork at `e96a052` (TelePi 0.4.2),
+based on stale upstream ref `e169644`. It embedded
+`@mariozechner/pi-coding-agent` 0.70.2. Public upstream `main` is now
+`60b5742`: merged PR #16 migrated to the `@earendil-works` namespace and PR
+#21 completed the current ModelRuntime/extension-loading work. This branch
+ports that work while retaining the fork's private-chat authorization, `/status`,
+and lifecycle hardening.
 
-- The interactive `pi` command resolves to
-  `@earendil-works/pi-coding-agent` 0.83.0. Its OpenAI Codex catalog includes
-  `openai-codex/gpt-5.6-sol`, and the local Pi TUI is running that model.
-- TelePi 0.4.2 pins `@mariozechner/pi-coding-agent` 0.70.2 in `package.json`
-  and creates sessions through that embedded SDK. Its installed catalog ends
-  at `openai-codex/gpt-5.5`.
+The old 0.70.2 built-in `openai-codex` catalog contained `gpt-5.5` but not
+`gpt-5.6-sol`; the upstream 0.82.1 catalog includes `gpt-5.6-sol`. “Built-in” is
+intentional: `ModelRegistry` can also be extended by agent-directory custom
+models, so an “installed catalog” is not a complete description.
 
-Consequently, starting TelePi with
-`PI_MODEL=openai-codex/gpt-5.6-sol` restarts the process successfully, but the
-first Telegram session fails before reaching OpenAI:
+## What was observed and what was reproduced
+
+The reported Telegram failure was:
 
 ```text
 Failed to create session: Could not resolve PI_MODEL: openai-codex/gpt-5.6-sol
 ```
 
-This is a local SDK/model-registry mismatch, not an invalid model name for the
-newer interactive Pi installation.
+It was an operator observation from an effective `PI_MODEL` override in the
+old checkout; it was not re-run here against Telegram or a provider. Static,
+credential-free source review corroborated the old code path: session creation
+resolved `PI_MODEL` through the embedded registry and failed before a provider
+request on a model miss. A model appearing in a newer built-in catalog does not
+establish provider entitlement, authentication validity, or live success.
 
-## Current impact
+The interactive Pi version/model was likewise an environment observation, not
+a durable end-to-end TelePi validation. Record foreground versus installed mode,
+effective environment source, command that first requests a session, and exact
+checkout/lockfile before treating a recurrence as equivalent.
 
-While the unsupported `PI_MODEL` override remains active, TelePi cannot create
-a remote session. A temporary operational fallback is to remove the override
-or use `openai-codex/gpt-5.5`, which the embedded 0.70.2 registry recognizes.
+## Migration prerequisites and no-live validation
 
-## Recommended dedicated-session work
+- Use the canonical `@earendil-works` Pi packages in lockstep; do **not** use
+  npm aliases. TelePi and extensions import coding-agent, pi-agent-core, and
+  pi-ai APIs directly, so aliases risk mixed namespace resolution.
+- Use Node `>=22.19`, install from the committed lockfile, and verify no stale
+  or duplicate Mariozechner/Earendil Pi packages remain in the dependency tree.
+- Run build, full tests, coverage when practical, package-release checks, and
+  explicit registry checks for both the 5.5 fallback candidate and 5.6 model.
+- Exercise mocked/no-live compatibility for extension loading, auth hot reload
+  without printing credentials, new and resumed sessions, `/model`, `/status`,
+  handback/handoff, custom `models.json`, thinking/model-scope behavior, and
+  ModelRuntime/auth/session restoration APIs.
 
-1. Decide whether TelePi should migrate to the Earendil Works Pi SDK used by
-   the interactive CLI or to another compatible current package.
-2. Review API/export changes affecting TelePi's imports, session creation,
-   model registry, authentication, model scoping, and handoff behavior.
-3. Implement the dependency migration on a branch and update imports or use an
-   npm alias only if compatibility is demonstrated.
-4. Run the full test suite and build.
-5. Validate that the embedded registry resolves
-   `openai-codex/gpt-5.6-sol`, then create a real Telegram session and confirm
-   `/status` reports the intended model.
-6. Document any install, launchd, environment-variable, or rollback changes.
+Important risks remain: ModelRegistry and AuthStorage-to-ModelRuntime API
+changes, extension namespace loading, model/thinking-level changes (including
+newer `max`), custom providers, lock reproducibility, launchd environment
+precedence, and catalog presence versus provider availability.
 
-A custom model entry may be explored as a short-term workaround, but it should
-not be assumed compatible: the older SDK may also lack provider behavior or
-capabilities required by GPT-5.6.
+## Fallback, rollback, and live-spike boundary
 
-## Evidence collected
+For the old fork only, remove `PI_MODEL` from the *effective* process or
+launchd environment before assuming a fallback; process/launchd variables can
+shadow configuration. `gpt-5.5` was a candidate fallback only after confirming
+authentication and availability. Removing an override may instead select a
+settings/session fallback and does not guarantee 5.5.
 
-- `pi --version` returned `0.83.0`.
-- `/opt/homebrew/bin/pi` resolves to the Earendil Works package.
-- That package's `openai-codex` catalog contains `gpt-5.6-sol`.
-- TelePi's `package.json` and lockfile pin
-  `@mariozechner/pi-coding-agent` 0.70.2.
-- TelePi's `src/pi-session.ts` resolves `PI_MODEL` through its embedded
-  `ModelRegistry` and throws when no matching provider/model ID exists.
+Retain the pre-migration ref. Roll back by restoring `package.json`, lockfile,
+and built artifacts from that ref, reinstalling the old lock only in an
+approved implementation session, restoring the prior effective `PI_MODEL`, and
+validating the rollback in an approved foreground run before changing any
+service.
+
+No `telepi setup`, service, bot, or provider run is part of this migration. Only
+after explicit approval may a dedicated bot/auth context and disposable
+workspace be used for a foreground 5.6 Telegram spike. That spike must confirm
+session creation, `/status`, `/model`, a resumed session, extension loading,
+and handback; it must not be the first migration gate.
