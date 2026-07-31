@@ -1054,13 +1054,12 @@ export function createBot(
 			return;
 		}
 
-		const piSession = await getOrCreateSession(target);
-		await ctx.answerCallbackQuery({ text: "Switching..." });
-		pendingSessionPicks.delete(contextKey);
-		pendingSessionButtons.delete(contextKey);
-
 		chatState.beginSwitching(target);
 		try {
+			const piSession = await getOrCreateSession(target);
+			await ctx.answerCallbackQuery({ text: "Switching..." });
+			pendingSessionPicks.delete(contextKey);
+			pendingSessionButtons.delete(contextKey);
 			const resolvedSession = await piSession.resolveSessionReference(
 				sessions[index].path,
 			);
@@ -1159,13 +1158,12 @@ export function createBot(
 			return;
 		}
 
-		const piSession = await getOrCreateSession(target);
-		await ctx.answerCallbackQuery({ text: "Creating session..." });
-		pendingWorkspacePicks.delete(contextKey);
-		pendingWorkspaceButtons.delete(contextKey);
-
 		chatState.beginSwitching(target);
 		try {
+			const piSession = await getOrCreateSession(target);
+			await ctx.answerCallbackQuery({ text: "Creating session..." });
+			pendingWorkspacePicks.delete(contextKey);
+			pendingWorkspaceButtons.delete(contextKey);
 			const { info, created } = await piSession.newSession(workspaces[index]);
 			if (!created) {
 				const html = escapeHTML("New session was cancelled.");
@@ -1269,13 +1267,12 @@ export function createBot(
 			return;
 		}
 
-		await ctx.answerCallbackQuery({ text: "Switching model..." });
-		pendingModelPicks.delete(contextKey);
-		pendingModelButtons.delete(contextKey);
-		pendingModelExtraButtons.delete(contextKey);
-
 		chatState.beginSwitching(target);
 		try {
+			await ctx.answerCallbackQuery({ text: "Switching model..." });
+			pendingModelPicks.delete(contextKey);
+			pendingModelButtons.delete(contextKey);
+			pendingModelExtraButtons.delete(contextKey);
 			const modelName = await piSession.setModel(
 				models[index].provider,
 				models[index].id,

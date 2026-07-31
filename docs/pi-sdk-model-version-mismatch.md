@@ -83,7 +83,8 @@ and handback; it must not be the first migration gate.
 `src/bot/commands/sessions.ts`, `src/bot/prompt-handler.ts`,
 `src/bot/slash-command.ts`, and `test/bot.test.ts`. The resolution took the
 upstream Earendil imports and ModelRuntime-compatible structure, then retained
-the fork's `/status`, private-chat allowlist (silent rejection), safe detached
-prompt diagnostics, and session-switch lifecycle guards. The bot tests were
+the fork's `/status`, private-chat allowlist (silent rejection), safe prompt-flow
+and detached diagnostics, and session-switch lifecycle guards (taken before the
+first await, including callback acknowledgement). The bot tests were
 updated so formerly forum-shaped fixtures represent the supported private-chat
 policy, and unauthorized updates assert silent rejection.

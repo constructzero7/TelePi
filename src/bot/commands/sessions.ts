@@ -205,213 +205,162 @@ export function createSessionCommandHandlers(deps: {
 		);
 	};
 
-	const handleNewCommand = async (
-		ctx: Context,
-		target: PiSessionContext,
-	): Promise<void> => {
-		const contextKey = getContextKey(target);
+  const handleNewCommand = async (ctx: Context, target: PiSessionContext): Promise<void> => {
+    const contextKey = getContextKey(target);
 
-		if (isBusy(target)) {
-			await safeReply(
-				ctx,
-				escapeHTML("Cannot create new session while a prompt is running."),
-				{
-					fallbackText: "Cannot create new session while a prompt is running.",
-				},
-				target,
-			);
-			return;
-		}
+    if (isBusy(target)) {
+      await safeReply(ctx, escapeHTML("Cannot create new session while a prompt is running."), {
+        fallbackText: "Cannot create new session while a prompt is running.",
+      }, target);
+      return;
+    }
 
-		const piSession = await getOrCreateSession(target);
-		const workspaces = await piSession.listWorkspaces();
+    beginSwitching(target);
+    try {
+      const piSession = await getOrCreateSession(target);
+      const workspaces = await piSession.listWorkspaces();
 
-		if (workspaces.length <= 1) {
-			try {
-				const { info, created } = await piSession.newSession();
-				if (!created) {
-					await safeReply(
-						ctx,
-						escapeHTML("New session was cancelled."),
-						{
-							fallbackText: "New session was cancelled.",
-						},
-						target,
-					);
-					return;
-				}
+      if (workspaces.length <= 1) {
+        const { info, created } = await piSession.newSession();
+        if (!created) {
+          await safeReply(ctx, escapeHTML("New session was cancelled."), {
+            fallbackText: "New session was cancelled.",
+          }, target);
+          return;
+        }
 
-				await refreshChatScopedCommands(target, piSession);
-				clearContextPickers(contextKey);
-				clearContextPromptMemory(target);
-				const plainText = `New session created.\n\n${renderSessionInfoPlain(info)}`;
-				const html = `<b>New session created.</b>\n\n${renderSessionInfoHTML(info)}`;
-				await safeReply(ctx, html, { fallbackText: plainText }, target);
-				await surfaceStartupErrorDiagnostics(ctx, target, info);
-			} catch (error) {
-				const failure = renderFailedText(error);
-				await safeReply(
-					ctx,
-					failure.text,
-					{
-						fallbackText: failure.fallbackText,
-						parseMode: failure.parseMode,
-					},
-					target,
-				);
-			}
-			return;
-		}
+        await refreshChatScopedCommands(target, piSession);
+        clearContextPickers(contextKey);
+        clearContextPromptMemory(target);
+        const plainText = `New session created.\n\n${renderSessionInfoPlain(info)}`;
+        const html = `<b>New session created.</b>\n\n${renderSessionInfoHTML(info)}`;
+        await safeReply(ctx, html, { fallbackText: plainText }, target);
+        await surfaceStartupErrorDiagnostics(ctx, target, info);
+        return;
+      }
 
-		pendingWorkspacePicks.set(contextKey, workspaces);
-		const currentWorkspace = piSession.getCurrentWorkspace();
-		const workspaceButtons = workspaces.map((workspace, index) => {
-			const shortName = getWorkspaceShortName(workspace);
-			const prefix = workspace === currentWorkspace ? "📂 " : "📁 ";
-			return {
-				label: `${prefix}${shortName}`,
-				callbackData: `newws_${index}`,
-			};
-		});
-		pendingWorkspaceButtons.set(contextKey, workspaceButtons);
+      pendingWorkspacePicks.set(contextKey, workspaces);
+      const currentWorkspace = piSession.getCurrentWorkspace();
+      const workspaceButtons = workspaces.map((workspace, index) => {
+        const shortName = getWorkspaceShortName(workspace);
+        const prefix = workspace === currentWorkspace ? "📂 " : "📁 ";
+        return {
+          label: `${prefix}${shortName}`,
+          callbackData: `newws_${index}`,
+        };
+      });
+      pendingWorkspaceButtons.set(contextKey, workspaceButtons);
 
-		await safeReply(
-			ctx,
-			"<b>Select workspace for new session:</b>",
-			{
-				fallbackText: "Select workspace for new session:",
-				replyMarkup: buildKeyboard(workspaceButtons, 0, "newws"),
-			},
-			target,
-		);
-	};
+      await safeReply(ctx, "<b>Select workspace for new session:</b>", {
+        fallbackText: "Select workspace for new session:",
+        replyMarkup: buildKeyboard(workspaceButtons, 0, "newws"),
+      }, target);
+    } catch (error) {
+      const failure = renderFailedText(error);
+      await safeReply(ctx, failure.text, {
+        fallbackText: failure.fallbackText,
+        parseMode: failure.parseMode,
+      }, target);
+    } finally {
+      endSwitching(target);
+    }
+  };
 
-	const handleHandbackCommand = async (
-		ctx: Context,
-		target: PiSessionContext,
-	): Promise<void> => {
-		const contextKey = getContextKey(target);
-		const piSession = getExistingSession(target);
+  const handleHandbackCommand = async (ctx: Context, target: PiSessionContext): Promise<void> => {
+    const contextKey = getContextKey(target);
+    const piSession = getExistingSession(target);
 
-		if (isBusy(target)) {
-			await safeReply(
-				ctx,
-				escapeHTML(
-					"Cannot hand back while a prompt is running. Use /abort first.",
-				),
-				{
-					fallbackText:
-						"Cannot hand back while a prompt is running. Use /abort first.",
-				},
-				target,
-			);
-			return;
-		}
+    if (isBusy(target)) {
+      await safeReply(ctx, escapeHTML("Cannot hand back while a prompt is running. Use /abort first."), {
+        fallbackText: "Cannot hand back while a prompt is running. Use /abort first.",
+      }, target);
+      return;
+    }
 
-		if (!piSession?.hasActiveSession()) {
-			await safeReply(
-				ctx,
-				escapeHTML("No active session to hand back."),
-				{
-					fallbackText: "No active session to hand back.",
-				},
-				target,
-			);
-			return;
-		}
+    if (!piSession?.hasActiveSession()) {
+      await safeReply(ctx, escapeHTML("No active session to hand back."), {
+        fallbackText: "No active session to hand back.",
+      }, target);
+      return;
+    }
 
-		try {
-			const { sessionFile, workspace } = await piSession.handback();
-			clearContextPickers(contextKey);
-			clearContextPromptMemory(target);
-			removeSession(target);
-			setChatCommandSignature(target.chatId, undefined);
-			try {
-				await syncChatScopedCommands(target, []);
-			} catch (error) {
-				console.error("Failed to reset chat-scoped Telegram commands", error);
-			}
+    beginSwitching(target);
+    try {
+      const { sessionFile, workspace } = await piSession.handback();
+      clearContextPickers(contextKey);
+      clearContextPromptMemory(target);
+      removeSession(target);
+      setChatCommandSignature(target.chatId, undefined);
+      try {
+        await syncChatScopedCommands(target, []);
+      } catch (error) {
+        console.error("Failed to reset chat-scoped Telegram commands", error);
+      }
 
-			if (!sessionFile) {
-				await safeReply(
-					ctx,
-					escapeHTML(
-						"Session was in-memory. No file to resume.\nUse /new to start a fresh session.",
-					),
-					{
-						fallbackText:
-							"Session was in-memory. No file to resume.\nUse /new to start a fresh session.",
-					},
-					target,
-				);
-				return;
-			}
+      if (!sessionFile) {
+        await safeReply(ctx, escapeHTML("Session was in-memory. No file to resume.\nUse /new to start a fresh session."), {
+          fallbackText: "Session was in-memory. No file to resume.\nUse /new to start a fresh session.",
+        }, target);
+        return;
+      }
 
-			const shellEscape = (s: string): string =>
-				"'" + s.replace(/'/g, "'\\''") + "'";
-			const piCommand = `cd ${shellEscape(workspace)} && pi --session ${shellEscape(sessionFile)}`;
-			const piContinueCommand = `cd ${shellEscape(workspace)} && pi -c`;
+      const shellEscape = (s: string): string => "'" + s.replace(/'/g, "'\\''") + "'";
+      const piCommand = `cd ${shellEscape(workspace)} && pi --session ${shellEscape(sessionFile)}`;
+      const piContinueCommand = `cd ${shellEscape(workspace)} && pi -c`;
 
-			let copiedToClipboard = false;
-			try {
-				const { copyToClipboard: copyToClipboardUtil } = await import(
-					"../../install/clipboard.js"
-				);
-				copiedToClipboard = await copyToClipboardUtil(piCommand);
-			} catch {
-				// Ignore clipboard failures.
-			}
+      let copiedToClipboard = false;
+      try {
+        const { copyToClipboard: copyToClipboardUtil } = await import("../../install/clipboard.js");
+        copiedToClipboard = await copyToClipboardUtil(piCommand);
+      } catch {
+        // Ignore clipboard failures.
+      }
 
-			const plainText = [
-				"🔄 Session handed back to Pi CLI.",
-				"",
-				"Run this in your terminal:",
-				piCommand,
-				"",
-				"Or simply:",
-				piContinueCommand,
-				"(to continue the most recent session)",
-				copiedToClipboard ? "" : undefined,
-				copiedToClipboard ? "📋 Command copied to clipboard!" : undefined,
-				"",
-				"Send any message here to start a new TelePi session.",
-			]
-				.filter((line): line is string => line !== undefined)
-				.join("\n");
+      const plainText = [
+        "🔄 Session handed back to Pi CLI.",
+        "",
+        "Run this in your terminal:",
+        piCommand,
+        "",
+        "Or simply:",
+        piContinueCommand,
+        "(to continue the most recent session)",
+        copiedToClipboard ? "" : undefined,
+        copiedToClipboard ? "📋 Command copied to clipboard!" : undefined,
+        "",
+        "Send any message here to start a new TelePi session.",
+      ]
+        .filter((line): line is string => line !== undefined)
+        .join("\n");
 
-			const html = [
-				"<b>🔄 Session handed back to Pi CLI.</b>",
-				"",
-				"Run this in your terminal:",
-				`<pre>${escapeHTML(piCommand)}</pre>`,
-				"",
-				"Or simply:",
-				`<pre>${escapeHTML(piContinueCommand)}</pre>`,
-				"<i>(to continue the most recent session)</i>",
-				copiedToClipboard ? "" : undefined,
-				copiedToClipboard
-					? "📋 <i>Command copied to clipboard!</i>"
-					: undefined,
-				"",
-				"Send any message here to start a new TelePi session.",
-			]
-				.filter((line): line is string => line !== undefined)
-				.join("\n");
+      const html = [
+        "<b>🔄 Session handed back to Pi CLI.</b>",
+        "",
+        "Run this in your terminal:",
+        `<pre>${escapeHTML(piCommand)}</pre>`,
+        "",
+        "Or simply:",
+        `<pre>${escapeHTML(piContinueCommand)}</pre>`,
+        "<i>(to continue the most recent session)</i>",
+        copiedToClipboard ? "" : undefined,
+        copiedToClipboard ? "📋 <i>Command copied to clipboard!</i>" : undefined,
+        "",
+        "Send any message here to start a new TelePi session.",
+      ]
+        .filter((line): line is string => line !== undefined)
+        .join("\n");
 
-			await safeReply(ctx, html, { fallbackText: plainText }, target);
-		} catch (error) {
-			const failure = renderFailedText(error);
-			await safeReply(
-				ctx,
-				failure.text,
-				{
-					fallbackText: failure.fallbackText,
-					parseMode: failure.parseMode,
-				},
-				target,
-			);
-		}
-	};
+      await safeReply(ctx, html, { fallbackText: plainText }, target);
+    } catch (error) {
+      const failure = renderFailedText(error);
+      await safeReply(ctx, failure.text, {
+        fallbackText: failure.fallbackText,
+        parseMode: failure.parseMode,
+      }, target);
+    } finally {
+      endSwitching(target);
+    }
+  };
 
 	return {
 		handleSessionsCommand,

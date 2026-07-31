@@ -626,6 +626,17 @@ function setupBot(options: SetupOptions = {}) {
 	return { bot, pi, api, registry };
 }
 
+function expectNoTelegramApiCalls(api: ReturnType<typeof setupBot>["api"]): void {
+  expect(api.sendMessage).not.toHaveBeenCalled();
+  expect(api.editMessageText).not.toHaveBeenCalled();
+  expect(api.editMessageReplyMarkup).not.toHaveBeenCalled();
+  expect(api.sendChatAction).not.toHaveBeenCalled();
+  expect(api.setMyCommands).not.toHaveBeenCalled();
+  expect(api.answerCallbackQuery).not.toHaveBeenCalled();
+  expect(api.getFile).not.toHaveBeenCalled();
+}
+
+
 function createTestUpdate(overrides: Record<string, any> = {}): any {
 	const { message: messageOverrides = {}, ...updateOverrides } = overrides;
 	const update = {
@@ -763,6 +774,21 @@ function createCallbackUpdate(
 async function nextTick(): Promise<void> {
 	await new Promise((resolve) => setTimeout(resolve, 0));
 }
+
+function createDeferred<T = void>(): {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (error: unknown) => void;
+} {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
 
 function getReplyMarkupData(
 	api: ReturnType<typeof setupBot>["api"],
@@ -1062,6 +1088,92 @@ describe("createBot", () => {
 			"Nothing to retry yet",
 		);
 	});
+
+  it("redacts prompt contents and derivatives from detached failure logs and cleans up typing", async () => {
+    const secretPrompt = "Fictional secret phrase: violet-orbit-7391";
+    const encodedPrompt = Buffer.from(secretPrompt).toString("base64");
+    const setupError = Object.assign(
+      new Error(`upstream request failed; prompt=${secretPrompt}; encoded=${encodedPrompt}`),
+      { code: "E_UPSTREAM", status: 503 },
+    );
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval");
+
+    try {
+      const { bot } = setupBot({
+        piSessionOverrides: {
+          bindExtensions: vi.fn().mockRejectedValue(setupError),
+        },
+      });
+
+      await bot.handleUpdate(createTestUpdate({ message: { text: secretPrompt } }));
+      await vi.waitFor(() =>
+        expect(consoleError).toHaveBeenCalledWith(
+          "Detached prompt task failed",
+          expect.any(String),
+        ),
+      );
+
+      const logged = consoleError.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(logged).toContain("Detached prompt task failed");
+      expect(logged).toContain(`\"contextKey\":\"${ALLOWED_CHAT_ID}::root\"`);
+      expect(logged).toContain('\"errorClass\":\"Error\"');
+      expect(logged).toContain('\"code\":\"E_UPSTREAM\"');
+      expect(logged).toContain('\"status\":503');
+      expect(logged).not.toContain(secretPrompt);
+      expect(logged).not.toContain(encodedPrompt);
+      expect(logged).not.toContain(setupError.message);
+      expect(clearIntervalSpy).toHaveBeenCalled();
+    } finally {
+      clearIntervalSpy.mockRestore();
+      consoleError.mockRestore();
+    }
+  });
+
+
+  it("dispatches messages, commands, callbacks, and media from allowlisted private chats", async () => {
+    const message = setupBot();
+    await message.bot.handleUpdate(createTestUpdate({ message: { text: "private prompt" } }));
+    expect(message.pi.service.prompt).toHaveBeenCalledWith("private prompt");
+
+    const command = setupBot();
+    await command.bot.handleUpdate(createTestUpdate({ message: { text: "/start" } }));
+    expect(command.api.sendMessage).toHaveBeenCalledTimes(1);
+
+    const callback = setupBot();
+    await callback.bot.handleUpdate(createCallbackUpdate("pi_abort"));
+    expect(callback.api.answerCallbackQuery).toHaveBeenCalledWith("cb_1", { text: "Aborting..." });
+    expect(callback.pi.service.abort).toHaveBeenCalledTimes(1);
+
+    const media = setupBot();
+    await media.bot.handleUpdate(createPhotoUpdate());
+    expect(media.api.getFile).toHaveBeenCalledWith("photo-big");
+    expect(media.pi.service.prompt).toHaveBeenCalledWith(
+      "Check this graph",
+      expect.arrayContaining([expect.objectContaining({ type: "image" })]),
+    );
+  });
+
+
+  it("silently drops unknown private senders for messages, commands, callbacks, and media", async () => {
+    const updates = [
+      createTestUpdate({ message: { text: "unknown", from: { id: 999, is_bot: false, first_name: "Eve" } } }),
+      createTestUpdate({ message: { text: "/start", from: { id: 999, is_bot: false, first_name: "Eve" } } }),
+      createCallbackUpdate("pi_abort", {
+        callback_query: { from: { id: 999, is_bot: false, first_name: "Eve" } },
+      }),
+      createPhotoUpdate({ message: { from: { id: 999, is_bot: false, first_name: "Eve" } } }),
+    ];
+
+    for (const update of updates) {
+      const { bot, pi, api } = setupBot();
+      await bot.handleUpdate(update);
+      expectNoTelegramApiCalls(api);
+      expect(pi.service.prompt).not.toHaveBeenCalled();
+      expect(pi.service.abort).not.toHaveBeenCalled();
+    }
+  });
+
 
 	it("can retry failed prompts and prompts started from voice transcription", async () => {
 		const failing = setupBot();
@@ -5128,6 +5240,196 @@ describe("createBot", () => {
 			"create exploded",
 		);
 	});
+
+  it("locks direct session, new-session, handback, model creation, and prompt mutations before their first await", async () => {
+    const directSwitchGate = createDeferred();
+    const directSwitch = setupBot({
+      piSessionOverrides: {
+        resolveSessionReference: vi.fn(async () => {
+          await directSwitchGate.promise;
+          return { id: "s1", path: "/s1.jsonl", cwd: "/workspace/A", matchType: "path" as const };
+        }),
+      },
+    });
+    const directPending = directSwitch.bot.handleUpdate(createTestUpdate({ message: { text: "/switch s1" } }));
+    await nextTick();
+    await directSwitch.bot.handleUpdate(createTestUpdate({ message: { text: "/handback" } }));
+    expect(directSwitch.pi.service.handback).not.toHaveBeenCalled();
+    expect(directSwitch.api.sendMessage.mock.calls.at(-1)?.[1]).toContain("Cannot hand back");
+    directSwitchGate.resolve();
+    await directPending;
+
+    const newGate = createDeferred<string[]>();
+    const directNew = setupBot({
+      piSessionOverrides: { listWorkspaces: vi.fn().mockReturnValue(newGate.promise) },
+    });
+    const newPending = directNew.bot.handleUpdate(createTestUpdate({ message: { text: "/new" } }));
+    await nextTick();
+    await directNew.bot.handleUpdate(createTestUpdate({ message: { text: "/handback" } }));
+    expect(directNew.pi.service.handback).not.toHaveBeenCalled();
+    newGate.resolve(["/workspace/A", "/workspace/B"]);
+    await newPending;
+
+    const handbackGate = createDeferred<{ sessionFile: string; workspace: string }>();
+    const handback = setupBot({
+      piSessionOverrides: { handback: vi.fn().mockReturnValue(handbackGate.promise) },
+    });
+    const handbackPending = handback.bot.handleUpdate(createTestUpdate({ message: { text: "/handback" } }));
+    await nextTick();
+    await handback.bot.handleUpdate(createTestUpdate({ message: { text: "/new" } }));
+    expect(handback.pi.service.listWorkspaces).not.toHaveBeenCalled();
+    handbackGate.resolve({ sessionFile: "/tmp/test.jsonl", workspace: "/workspace" });
+    await handbackPending;
+
+    const modelGate = createDeferred<{ info: PiSessionInfo; created: boolean }>();
+    const model = setupBot({
+      piSessionOverrides: {
+        hasActiveSession: vi.fn().mockReturnValue(false),
+        newSession: vi.fn().mockReturnValue(modelGate.promise),
+      },
+    });
+    const modelPending = model.bot.handleUpdate(createTestUpdate({ message: { text: "/model" } }));
+    await nextTick();
+    await model.bot.handleUpdate(createTestUpdate({ message: { text: "/handback" } }));
+    expect(model.pi.service.handback).not.toHaveBeenCalled();
+    modelGate.reject(new Error("expected model creation failure"));
+    await modelPending;
+    await model.bot.handleUpdate(createTestUpdate({ message: { text: "/new" } }));
+    expect(model.pi.service.listWorkspaces).toHaveBeenCalledTimes(1);
+
+    const promptGate = createDeferred<{ info: PiSessionInfo; created: boolean }>();
+    const prompt = setupBot({
+      piSessionOverrides: {
+        hasActiveSession: vi.fn().mockReturnValue(false),
+        newSession: vi.fn().mockReturnValue(promptGate.promise),
+      },
+    });
+    await prompt.bot.handleUpdate(createTestUpdate({ message: { text: "create implicitly" } }));
+    await nextTick();
+    await prompt.bot.handleUpdate(createTestUpdate({ message: { text: "/handback" } }));
+    expect(prompt.pi.service.handback).not.toHaveBeenCalled();
+    promptGate.reject(new Error("expected prompt creation failure"));
+    await nextTick();
+  });
+
+
+  it("locks saved-session, workspace, tree, and model callbacks before callback acknowledgement", async () => {
+    const cases: Array<{
+      prepare: (fixture: ReturnType<typeof setupBot>) => Promise<void>;
+      callback: string;
+      mutation: (fixture: ReturnType<typeof setupBot>) => ReturnType<typeof vi.fn>;
+    }> = [
+      {
+        prepare: async (fixture) => await fixture.bot.handleUpdate(createTestUpdate({ message: { text: "/sessions" } })),
+        callback: "switch_0",
+        mutation: (fixture) => fixture.pi.service.switchSession as ReturnType<typeof vi.fn>,
+      },
+      {
+        prepare: async (fixture) => await fixture.bot.handleUpdate(createTestUpdate({ message: { text: "/new" } })),
+        callback: "newws_0",
+        mutation: (fixture) => fixture.pi.service.newSession as ReturnType<typeof vi.fn>,
+      },
+      {
+        prepare: async (fixture) => {
+          await fixture.bot.handleUpdate(createTestUpdate({ message: { text: "/tree" } }));
+          await fixture.bot.handleUpdate(createCallbackUpdate("tree_nav_branch111"));
+        },
+        callback: "tree_go_branch111",
+        mutation: (fixture) => fixture.pi.service.navigateTree as ReturnType<typeof vi.fn>,
+      },
+      {
+        prepare: async (fixture) => await fixture.bot.handleUpdate(createTestUpdate({ message: { text: "/model" } })),
+        callback: "model_0",
+        mutation: (fixture) => fixture.pi.service.setModel as ReturnType<typeof vi.fn>,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const fixture = setupBot();
+      await testCase.prepare(fixture);
+      fixture.api.answerCallbackQuery.mockClear();
+      const answerGate = createDeferred<void>();
+      fixture.api.answerCallbackQuery.mockReturnValueOnce(answerGate.promise);
+      const pending = fixture.bot.handleUpdate(createCallbackUpdate(testCase.callback));
+      await nextTick();
+      await fixture.bot.handleUpdate(createTestUpdate({ message: { text: "/handback" } }));
+      expect(fixture.pi.service.handback).not.toHaveBeenCalled();
+      expect(testCase.mutation(fixture)).not.toHaveBeenCalled();
+      answerGate.resolve();
+      await pending;
+      expect(testCase.mutation(fixture)).toHaveBeenCalledTimes(1);
+    }
+  });
+
+
+  it("keeps switching state independent by topic and clears it after cancellation", async () => {
+    const gate = createDeferred<string[]>();
+    const firstTopic = makeContextKey(ALLOWED_CHAT_ID, 101);
+    const secondTopic = makeContextKey(ALLOWED_CHAT_ID, 202);
+    const { bot, registry } = setupBot({
+      perContextSessionOverrides: {
+        [firstTopic]: { listWorkspaces: vi.fn().mockReturnValue(gate.promise) },
+        [secondTopic]: { listWorkspaces: vi.fn().mockResolvedValue(["/workspace/B"]) },
+      },
+    });
+    const first = bot.handleUpdate(createTestUpdate({
+      message: { text: "/new", message_thread_id: 101 },
+    }));
+    await nextTick();
+    await bot.handleUpdate(createTestUpdate({ message: { text: "/new", message_thread_id: 202 } }));
+    expect(registry.getSession(ALLOWED_CHAT_ID, 202)?.service.newSession).toHaveBeenCalledTimes(1);
+    gate.resolve(["/workspace/A", "/workspace/C"]);
+    await first;
+
+    const retry = bot.handleUpdate(createTestUpdate({ message: { text: "/new", message_thread_id: 101 } }));
+    await retry;
+    expect(registry.getSession(ALLOWED_CHAT_ID, 101)?.service.listWorkspaces).toHaveBeenCalledTimes(2);
+  });
+
+
+  it("shows workspace, session, model, busy state, usage, and stats with /status", async () => {
+    const { bot, api } = setupBot({
+      piSessionOverrides: {
+        isStreaming: vi.fn().mockReturnValue(true),
+        getContextUsage: vi.fn().mockReturnValue({
+          tokens: 15000,
+          contextWindow: 128000,
+          percent: 11.72,
+        }),
+      },
+    });
+
+    await bot.handleUpdate(createTestUpdate({ message: { text: "/status" } }));
+
+    const sentText = String(api.sendMessage.mock.calls[0]?.[1]);
+    expect(sentText).toContain("TelePi Status");
+    expect(sentText).toContain("State:");
+    expect(sentText).toContain("busy");
+    expect(sentText).toContain("/abort");
+    expect(sentText).toContain("/workspace");
+    expect(sentText).toContain("test-id");
+    expect(sentText).toContain("/tmp/test.jsonl");
+    expect(sentText).toContain("anthropic/claude-sonnet-4-5");
+    expect(sentText).toContain("Context Usage");
+    expect(sentText).toContain("15,000");
+    expect(sentText).toContain("Session Stats");
+    expect(sentText).toContain("Tool calls");
+  });
+
+
+  it("shows fallback workspace and idle state with /status in untouched contexts", async () => {
+    const { bot, api, registry } = setupBot();
+
+    await bot.handleUpdate(createTestUpdate({ message: { text: "/status", chat: { id: 999, type: "private" } } }));
+
+    const sentText = String(api.sendMessage.mock.calls[0]?.[1]);
+    expect(sentText).toContain("TelePi Status");
+    expect(sentText).toContain("idle");
+    expect(sentText).toContain("/workspace");
+    expect(sentText).toContain("(no active session)");
+    expect(registry.registry.getOrCreate).not.toHaveBeenCalledWith({ chatId: 999 });
+  });
+
 
 	it("shows context usage with /context command", async () => {
 		const { bot, api } = setupBot({
