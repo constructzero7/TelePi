@@ -1,0 +1,147 @@
+import { getRemoteSocketPath } from "./runtime-path.js";
+import {
+	RemoteAttachmentClient,
+	RemoteAttachmentError,
+} from "./attachment-client.js";
+export { RemoteAttachmentError } from "./attachment-client.js";
+import {
+	sanitizeRemoteText,
+	sanitizeToolName,
+	type RemoteServerMessage,
+} from "./protocol.js";
+
+export type RemoteAttachmentTarget = {
+	chatId: number | string;
+	messageThreadId?: number;
+};
+
+export type RemoteAttachmentNotice = (target: RemoteAttachmentTarget, text: string) => Promise<void>;
+
+export class RemoteAttachmentState {
+	private attachment?: {
+		target: RemoteAttachmentTarget;
+		client: RemoteAttachmentClient;
+		unsubscribe: () => void;
+		state: "idle" | "busy";
+	};
+
+	constructor(
+		private readonly notice: RemoteAttachmentNotice,
+		private readonly socketPath = getRemoteSocketPath(),
+	) {}
+
+	isAttached(target: RemoteAttachmentTarget): boolean {
+		return this.attachment !== undefined && sameTarget(this.attachment.target, target);
+	}
+
+	async attach(target: RemoteAttachmentTarget, secret: string): Promise<void> {
+		if (!secret.trim()) {
+			throw new RemoteAttachmentError("attachment_rejected");
+		}
+		if (this.attachment && !sameTarget(this.attachment.target, target)) {
+			throw new RemoteAttachmentError("already_attached");
+		}
+		if (this.attachment) {
+			await this.notice(target, "Remote attachment is already active.");
+			return;
+		}
+
+		const client = new RemoteAttachmentClient(this.socketPath);
+		const attached = await client.attach(secret.trim());
+		const unsubscribe = client.onEvent((event) => {
+			void this.handleEvent(target, event);
+		});
+		this.attachment = { target, client, unsubscribe, state: attached.state };
+		await this.notice(target, "Attached to the terminal Pi session. Text prompts are sent to that session.");
+	}
+
+	async detach(target: RemoteAttachmentTarget): Promise<boolean> {
+		if (!this.attachment || !sameTarget(this.attachment.target, target)) {
+			return false;
+		}
+		this.attachment.unsubscribe();
+		this.attachment.client.detach();
+		this.attachment = undefined;
+		await this.notice(target, "Detached from the terminal Pi session.");
+		return true;
+	}
+
+	async sendPrompt(target: RemoteAttachmentTarget, text: string): Promise<void> {
+		if (!this.attachment || !sameTarget(this.attachment.target, target)) {
+			throw new Error("Remote attachment is not active.");
+		}
+		const delivery = await this.attachment.client.sendPrompt(text);
+		if (delivery === "queued") {
+			await this.notice(target, "Queued as the one allowed follow-up for the terminal session.");
+		}
+	}
+
+	async sendStatus(target: RemoteAttachmentTarget): Promise<boolean> {
+		if (!this.attachment || !sameTarget(this.attachment.target, target)) {
+			return false;
+		}
+		this.attachment.client.requestStatus();
+		return true;
+	}
+
+	async dispose(): Promise<void> {
+		if (!this.attachment) return;
+		this.attachment.unsubscribe();
+		this.attachment.client.close();
+		this.attachment = undefined;
+	}
+
+	private async handleEvent(target: RemoteAttachmentTarget, event: RemoteServerMessage): Promise<void> {
+		if (!this.attachment || !sameTarget(this.attachment.target, target)) {
+			return;
+		}
+
+		switch (event.type) {
+			case "status":
+				this.attachment.state = event.state;
+				await this.notice(target, `Terminal Pi status: ${event.state}.`);
+				return;
+			case "assistant_text": {
+				const text = sanitizeRemoteText(event.text);
+				if (text) await this.notice(target, text);
+				return;
+			}
+			case "tool_start":
+				await this.notice(target, `Tool started: ${sanitizeToolName(event.name)}.`);
+				return;
+			case "tool_end":
+				await this.notice(target, `Tool ${event.isError ? "ended with an error" : "finished"}: ${sanitizeToolName(event.name)}.`);
+				return;
+			case "settled":
+				this.attachment.state = "idle";
+				await this.notice(target, "Terminal Pi session settled.");
+				return;
+			case "error":
+				await this.notice(target, remoteErrorMessage(event.code));
+				return;
+			case "attached":
+				return;
+			case "accepted":
+				return;
+		}
+	}
+}
+
+export function remoteErrorMessage(code: RemoteAttachmentError["code"]): string {
+	switch (code) {
+		case "pdr_run_disabled":
+			return "pdr_run is disabled while remotely attached.";
+		case "bridge_busy":
+			return "The terminal Pi session already has one queued remote follow-up. Wait for it to settle.";
+		case "attachment_expired":
+			return "The pairing code expired. Start a new remote attachment from the terminal.";
+		case "already_attached":
+			return "The terminal Pi session is already attached to another authorized chat.";
+		default:
+			return "Remote attachment is unavailable. Check the terminal Pi session and try again.";
+	}
+}
+
+function sameTarget(left: RemoteAttachmentTarget, right: RemoteAttachmentTarget): boolean {
+	return left.chatId === right.chatId && left.messageThreadId === right.messageThreadId;
+}

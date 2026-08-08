@@ -111,6 +111,7 @@ function createConfig(overrides: Partial<TelePiConfig> = {}): TelePiConfig {
 		toolVerbosity: "summary",
 		promptInboxDir: undefined,
 		promptInboxIntervalMs: 60000,
+		remoteAttachmentOnly: false,
 		...overrides,
 	};
 }

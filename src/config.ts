@@ -20,6 +20,7 @@ export interface TelePiConfig {
   toolVerbosity: ToolVerbosity;
   promptInboxDir?: string;
   promptInboxIntervalMs: number;
+  remoteAttachmentOnly: boolean;
 }
 
 export type TelePiConfigPathSource = "explicit" | "default" | "cwd" | "missing";
@@ -50,6 +51,9 @@ export function loadConfig(): TelePiConfig {
   const toolVerbosity = parseToolVerbosity(optionalString(process.env.TOOL_VERBOSITY));
   const promptInboxDir = resolveOptionalPath(process.env.TELEPI_PROMPT_INBOX_DIR);
   const promptInboxIntervalMs = parsePromptInboxIntervalMs(optionalString(process.env.TELEPI_PROMPT_INBOX_INTERVAL_MS));
+  const remoteAttachmentOnly = parseRemoteAttachmentOnly(
+    optionalString(process.env.TELEPI_REMOTE_ATTACHMENT_ONLY),
+  );
 
   return {
     telegramBotToken,
@@ -62,6 +66,7 @@ export function loadConfig(): TelePiConfig {
     toolVerbosity,
     promptInboxDir,
     promptInboxIntervalMs,
+    remoteAttachmentOnly,
   };
 }
 
@@ -234,6 +239,23 @@ function parsePromptInboxIntervalMs(raw: string | undefined): number {
   }
 
   return parsed;
+}
+
+function parseRemoteAttachmentOnly(raw: string | undefined): boolean {
+  if (!raw) {
+    return false;
+  }
+
+  if (raw === "1" || raw.toLowerCase() === "true") {
+    return true;
+  }
+  if (raw === "0" || raw.toLowerCase() === "false") {
+    return false;
+  }
+
+  throw new Error(
+    "TELEPI_REMOTE_ATTACHMENT_ONLY must be one of: 1, 0, true, false.",
+  );
 }
 
 export function parseAllowedUserIds(raw: string): number[] {

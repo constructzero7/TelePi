@@ -32,6 +32,7 @@ describe("loadConfig", () => {
     delete process.env.TELEPI_WORKSPACE;
     delete process.env.TELEPI_PROMPT_INBOX_DIR;
     delete process.env.TELEPI_PROMPT_INBOX_INTERVAL_MS;
+    delete process.env.TELEPI_REMOTE_ATTACHMENT_ONLY;
     delete process.env.container;
   });
 
@@ -62,6 +63,7 @@ describe("loadConfig", () => {
       toolVerbosity: "all",
       promptInboxDir: undefined,
       promptInboxIntervalMs: 60000,
+      remoteAttachmentOnly: false,
     });
   });
 
@@ -69,6 +71,19 @@ describe("loadConfig", () => {
     process.env.TELEGRAM_ALLOWED_USER_IDS = "123";
 
     expect(() => loadConfig()).toThrow("Missing required environment variable: TELEGRAM_BOT_TOKEN");
+  });
+
+  it("parses the explicit attachment-only startup mode", () => {
+    process.env.TELEGRAM_BOT_TOKEN = "bot-token";
+    process.env.TELEGRAM_ALLOWED_USER_IDS = "123";
+    process.env.TELEPI_REMOTE_ATTACHMENT_ONLY = "true";
+
+    expect(loadConfig().remoteAttachmentOnly).toBe(true);
+
+    process.env.TELEPI_REMOTE_ATTACHMENT_ONLY = "unexpected";
+    expect(() => loadConfig()).toThrow(
+      "TELEPI_REMOTE_ATTACHMENT_ONLY must be one of: 1, 0, true, false.",
+    );
   });
 
   it("throws when TELEGRAM_ALLOWED_USER_IDS is missing", () => {
