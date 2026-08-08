@@ -630,6 +630,7 @@ describe("PiSessionService", () => {
 		toolVerbosity: "summary",
 		promptInboxDir: undefined,
 		promptInboxIntervalMs: 60000,
+		remoteAttachmentOnly: false,
 		...overrides,
 	});
 

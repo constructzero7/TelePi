@@ -33,6 +33,7 @@
   "files": [
     "dist",
     "extensions/telepi-handoff.ts",
+    "extensions/telepi-remote",
     "launchd/com.telepi.plist",
     "systemd/telepi.service",
     "README.md",

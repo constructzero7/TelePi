@@ -3,6 +3,10 @@ import { loadConfig } from "./config.js";
 import { isEntrypoint } from "./entrypoint.js";
 import { getTelePiLockPath } from "./paths.js";
 import { PiSessionRegistry } from "./pi-session.js";
+import {
+	createAttachmentBot,
+	registerAttachmentCommands,
+} from "./remote/attachment-bot.js";
 import { acquireSingletonLock, type SingletonLock } from "./singleton-lock.js";
 
 const MAX_RESTART_ATTEMPTS = 5;
@@ -16,6 +20,8 @@ export interface StartBotDependencies {
   createSessionRegistry: typeof PiSessionRegistry.create;
   createBot: typeof createBot;
   registerCommands: typeof registerCommands;
+  createAttachmentBot: typeof createAttachmentBot;
+  registerAttachmentCommands: typeof registerAttachmentCommands;
   acquireLock: (lockPath: string) => Promise<SingletonLock>;
   getLockPath: () => string;
   addSignalHandler: (signal: "SIGINT" | "SIGTERM", handler: SignalHandler) => () => void;
@@ -27,6 +33,8 @@ const defaultDependencies: StartBotDependencies = {
   createSessionRegistry: (config) => PiSessionRegistry.create(config),
   createBot,
   registerCommands,
+  createAttachmentBot,
+  registerAttachmentCommands,
   acquireLock: acquireSingletonLock,
   getLockPath: getTelePiLockPath,
   addSignalHandler: (signal, handler) => {
@@ -117,13 +125,21 @@ export async function startBot(
         config = dependencies.loadConfig();
       }
       if (!shutdownPromise) {
-        sessionRegistry = await dependencies.createSessionRegistry(config!);
+        if (!config!.remoteAttachmentOnly) {
+          sessionRegistry = await dependencies.createSessionRegistry(config!);
+        }
       }
       if (!shutdownPromise) {
-        bot = dependencies.createBot(config!, sessionRegistry!);
+        bot = config!.remoteAttachmentOnly
+          ? dependencies.createAttachmentBot(config!)
+          : dependencies.createBot(config!, sessionRegistry!);
       }
       if (!shutdownPromise) {
-        await dependencies.registerCommands(bot!);
+        if (config!.remoteAttachmentOnly) {
+          await dependencies.registerAttachmentCommands(bot!);
+        } else {
+          await dependencies.registerCommands(bot!);
+        }
       }
     } finally {
       markInitializationSettled();
@@ -134,9 +150,11 @@ export async function startBot(
       return;
     }
 
-    console.log("TelePi running");
-    console.log(`Default workspace: ${config!.workspace}`);
-    if (config!.piSessionPath) {
+    console.log(config!.remoteAttachmentOnly ? "TelePi remote attachment bot running" : "TelePi running");
+    if (!config!.remoteAttachmentOnly) {
+      console.log(`Default workspace: ${config!.workspace}`);
+    }
+    if (!config!.remoteAttachmentOnly && config!.piSessionPath) {
       console.log(`Bootstrap session: ${config!.piSessionPath}`);
     }
   } catch (error) {

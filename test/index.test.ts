@@ -55,6 +55,25 @@ describe("TelePi lifecycle", () => {
     ]);
   });
 
+  it("starts attachment-only mode without constructing a Pi session registry", async () => {
+    const test = lifecycle({
+      loadConfig: vi.fn(() => ({ workspace: "/workspace", remoteAttachmentOnly: true })),
+      createAttachmentBot: vi.fn(() => {
+        test.events.push("attachment-bot");
+        return test.bot;
+      }),
+      registerAttachmentCommands: vi.fn(async () => { test.events.push("attachment-commands"); }),
+    });
+
+    await startBot(test.dependencies);
+
+    expect(test.events).toEqual([
+      "acquire", "attachment-bot", "attachment-commands", "stop", "release",
+    ]);
+    expect(test.dependencies.createSessionRegistry).not.toHaveBeenCalled();
+    expect(test.dependencies.createBot).not.toHaveBeenCalled();
+  });
+
   it("awaits startup-failure cleanup before ownership-safe release and rejection", async () => {
     const disposeGate = deferred();
     const test = lifecycle();
