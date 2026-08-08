@@ -164,6 +164,7 @@ export default function registerTelePiRemote(pi: ExtensionAPI): void {
 					continue;
 				}
 				handleClientMessage(message);
+				if (client !== socket || socket.destroyed) return;
 			}
 		});
 		socket.on("close", () => {

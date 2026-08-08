@@ -175,6 +175,22 @@ describe("telepi remote extension lifecycle", () => {
 		client.close(false);
 	});
 
+	it("stops a coalesced frame stream immediately after authenticated detach", async () => {
+		await command.handler("start", context(true));
+		const secret = notices.at(-1)!.match(/\/attach ([A-Za-z0-9_-]+)/)![1];
+		const socket = net.createConnection(path.join(directory, "attachment-v1.sock"));
+		socket.setEncoding("utf8");
+		await new Promise<void>((resolve, reject) => {
+			socket.once("error", reject);
+			socket.on("data", (chunk: string) => { if (chunk.includes('"type":"attached"')) resolve(); });
+			socket.on("connect", () => socket.write(`${JSON.stringify({ type: "hello", version: 1, secret })}\n`));
+		});
+		socket.write(`${JSON.stringify({ type: "detach", version: 1 })}\n${JSON.stringify({ type: "prompt", version: 1, requestId: "abcdefghijklmnop", text: "must not dispatch" })}\n`);
+		await new Promise((resolve) => setTimeout(resolve, 25));
+		expect(sent).not.toHaveBeenCalled();
+		socket.destroy();
+	});
+
 	it("is discovered as one nested Pi extension entrypoint by Pi 0.82.1 and 0.84.1", async () => {
 		for (const loaderModule of [
 			await import("@earendil-works/pi-coding-agent"),
