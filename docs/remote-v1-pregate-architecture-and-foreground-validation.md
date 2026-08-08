@@ -163,22 +163,27 @@ runtime=/private/tmp/telepi-remote-foreground-20260808
 socket="$runtime/attachment-v1.sock"
 lock="$HOME/.config/telepi/telepi.lock"
 
+require_no_telepi_process() {
+  if pgrep -f "$1" >/dev/null 2>&1; then
+    printf '%s\n' 'NO-GO: a matching TelePi foreground process exists.' >&2
+    exit 1
+  else
+    pgrep_status=$?
+  fi
+  if [ "$pgrep_status" -eq 1 ]; then
+    return 0
+  fi
+  printf '%s\n' 'NO-GO: unable to verify TelePi foreground process state.' >&2
+  exit 1
+}
+
 if launchctl print "gui/$(id -u)/com.telepi" >/dev/null 2>&1; then
   printf '%s\n' 'NO-GO: TelePi launchd service is loaded.' >&2
   exit 1
 fi
-if pgrep -f 'tsx.*src/index\.ts' >/dev/null; then
-  printf '%s\n' 'NO-GO: a matching TelePi foreground process exists.' >&2
-  exit 1
-fi
-if pgrep -f 'node.*dist/index\.js' >/dev/null; then
-  printf '%s\n' 'NO-GO: a matching TelePi foreground process exists.' >&2
-  exit 1
-fi
-if pgrep -f 'TelePi-Remote-Control/(src/index\.ts|dist/index\.js)' >/dev/null; then
-  printf '%s\n' 'NO-GO: a matching TelePi foreground process exists.' >&2
-  exit 1
-fi
+require_no_telepi_process 'tsx.*src/index\.ts'
+require_no_telepi_process 'node.*dist/index\.js'
+require_no_telepi_process 'TelePi-Remote-Control/(src/index\.ts|dist/index\.js)'
 if [ -e "$lock" ]; then
   printf '%s\n' 'NO-GO: a TelePi lock already exists.' >&2
   exit 1
@@ -327,18 +332,23 @@ runtime=/private/tmp/telepi-remote-foreground-20260808
 socket="$runtime/attachment-v1.sock"
 lock="$HOME/.config/telepi/telepi.lock"
 
-if pgrep -f 'tsx.*src/index\.ts' >/dev/null; then
-  printf '%s\n' 'CLEANUP FAILED: TelePi foreground process remains.' >&2
+require_no_telepi_process() {
+  if pgrep -f "$1" >/dev/null 2>&1; then
+    printf '%s\n' 'CLEANUP FAILED: TelePi foreground process remains.' >&2
+    exit 1
+  else
+    pgrep_status=$?
+  fi
+  if [ "$pgrep_status" -eq 1 ]; then
+    return 0
+  fi
+  printf '%s\n' 'CLEANUP FAILED: unable to verify TelePi foreground process state.' >&2
   exit 1
-fi
-if pgrep -f 'node.*dist/index\.js' >/dev/null; then
-  printf '%s\n' 'CLEANUP FAILED: TelePi foreground process remains.' >&2
-  exit 1
-fi
-if pgrep -f 'TelePi-Remote-Control/(src/index\.ts|dist/index\.js)' >/dev/null; then
-  printf '%s\n' 'CLEANUP FAILED: TelePi foreground process remains.' >&2
-  exit 1
-fi
+}
+
+require_no_telepi_process 'tsx.*src/index\.ts'
+require_no_telepi_process 'node.*dist/index\.js'
+require_no_telepi_process 'TelePi-Remote-Control/(src/index\.ts|dist/index\.js)'
 test ! -e "$socket" || { printf '%s\n' 'CLEANUP FAILED: socket remains.' >&2; exit 1; }
 test ! -e "$lock" || { printf '%s\n' 'CLEANUP FAILED: lock appeared.' >&2; exit 1; }
 test "$(stat -f '%u' "$runtime")" = "$(id -u)"
