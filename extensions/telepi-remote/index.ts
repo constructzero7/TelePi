@@ -73,6 +73,7 @@ export default function registerTelePiRemote(pi: ExtensionAPI): void {
 	const closeClient = (): void => {
 		if (client && !client.destroyed) client.destroy();
 		client = undefined;
+		assistantText = "";
 	};
 	const closePendingClient = (): void => {
 		for (const socket of pendingClients) if (!socket.destroyed) socket.destroy();
@@ -82,6 +83,7 @@ export default function registerTelePiRemote(pi: ExtensionAPI): void {
 		stopping = true;
 		pairingSecret = undefined;
 		pairingExpiresAt = 0;
+		assistantText = "";
 		closeClient();
 		closePendingClient();
 		if (server) {
@@ -157,6 +159,7 @@ export default function registerTelePiRemote(pi: ExtensionAPI): void {
 					for (const other of pendingClients) if (!other.destroyed) other.destroy();
 					pendingClients.clear();
 					client = socket;
+					assistantText = "";
 					enqueue({ type: "attached", state: state() });
 					continue;
 				}
@@ -227,8 +230,8 @@ export default function registerTelePiRemote(pi: ExtensionAPI): void {
 			remoteMarkerObserved = true;
 		}
 	});
-	pi.on("message_update", (event) => { if (event.assistantMessageEvent.type === "text_delta") assistantText = `${assistantText}${event.assistantMessageEvent.delta}`.slice(0, 8_000); });
-	pi.on("message_end", (event) => { if (event.message.role !== "assistant") return; const text = sanitizeRemoteText(assistantText); assistantText = ""; if (text) enqueue({ type: "assistant_text", text }); });
+	pi.on("message_update", (event) => { if (attached() && event.assistantMessageEvent.type === "text_delta") assistantText = `${assistantText}${event.assistantMessageEvent.delta}`.slice(0, 8_000); });
+	pi.on("message_end", (event) => { if (event.message.role !== "assistant") return; const text = attached() ? sanitizeRemoteText(assistantText) : undefined; assistantText = ""; if (text) enqueue({ type: "assistant_text", text }); });
 	pi.on("tool_execution_start", (event) => enqueue({ type: "tool_start", name: sanitizeToolName(event.toolName) }));
 	pi.on("tool_execution_end", (event) => enqueue({ type: "tool_end", name: sanitizeToolName(event.toolName), isError: event.isError }));
 	pi.on("agent_settled", () => {

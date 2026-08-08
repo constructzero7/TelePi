@@ -139,6 +139,21 @@ describe("telepi remote extension lifecycle", () => {
 		expect(lines).toEqual([expect.objectContaining({ type: "attached", state: "busy" })]);
 	});
 
+	it("does not carry pre-attachment assistant deltas into an authenticated stream", async () => {
+		await command.handler("start", context(true));
+		const secret = notices.at(-1)!.match(/\/attach ([A-Za-z0-9_-]+)/)![1];
+		await emit("message_update", { type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "pre-auth secret" } });
+		const client = new RemoteAttachmentClient(path.join(directory, "attachment-v1.sock"));
+		await client.attach(secret);
+		const events: unknown[] = [];
+		client.onEvent((event) => events.push(event));
+		await emit("message_update", { type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "post-auth only" } });
+		await emit("message_end", { type: "message_end", message: { role: "assistant" } });
+		await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ type: "assistant_text", text: "post-auth only" })));
+		expect(events).not.toContainEqual(expect.objectContaining({ type: "assistant_text", text: expect.stringContaining("pre-auth") }));
+		client.close(false);
+	});
+
 	it("does not expose live events to unauthenticated peers and still accepts an authorized client", async () => {
 		await command.handler("start", context(true));
 		const secret = notices.at(-1)!.match(/\/attach ([A-Za-z0-9_-]+)/)![1];
