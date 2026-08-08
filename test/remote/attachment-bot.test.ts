@@ -40,7 +40,12 @@ describe("attachment-only bot", () => {
 					}
 					if (message.type === "prompt") {
 						receivedPrompts.push(String(message.text));
-						socket.write(`${JSON.stringify({ type: "accepted", version: 1, requestId: message.requestId, delivery: "now", seq: 2 })}\n`);
+						if (message.text === "rejected") {
+							socket.write('{"type":"error","version":1,"code":"bridge_busy","seq":2}\n');
+							socket.write('{"type":"status","version":1,"state":"busy","attached":true,"seq":3}\n');
+						} else {
+							socket.write(`${JSON.stringify({ type: "accepted", version: 1, requestId: message.requestId, delivery: "now", seq: 2 })}\n`);
+						}
 					}
 					if (message.type === "status") {
 						socket.write('{"type":"status","version":1,"state":"idle","attached":true,"seq":3}\n');
@@ -83,6 +88,29 @@ describe("attachment-only bot", () => {
 		expect(sendMessage.mock.calls.map((call) => String(call[1]))).toContain(
 			"Only /attach, /detach, /status, and ordinary text prompts are available in remote attachment mode.",
 		);
+	});
+
+	it("routes a server rejection once through ordered serialized notices", async () => {
+		const bot = createAttachmentBot(createConfig());
+		const messages: string[] = [];
+		bot.api.sendMessage = vi.fn(async (_chatId, text: string) => {
+			messages.push(text);
+			if (messages.length === 2) await new Promise((resolve) => setTimeout(resolve, 15));
+			return { message_id: messages.length };
+		}) as never;
+		(bot as any).botInfo = { id: 1, is_bot: true, first_name: "TelePi", username: "telepi_test_bot" };
+
+		await bot.handleUpdate(update("/attach pairing-secret"));
+		await bot.handleUpdate(update("rejected"));
+		await vi.waitFor(() => expect(messages).toHaveLength(3));
+		await bot.handleUpdate(update("x".repeat(8_001)));
+		await vi.waitFor(() => expect(messages).toHaveLength(4));
+		expect(messages).toEqual([
+			"Attached to the terminal Pi session. Text prompts are sent to that session.",
+			"The terminal Pi session already has one queued remote follow-up. Wait for it to settle.",
+			"Terminal Pi status: busy.",
+			"Remote attachment is unavailable. Check the terminal Pi session and try again.",
+		]);
 	});
 });
 

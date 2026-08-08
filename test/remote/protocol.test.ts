@@ -13,6 +13,9 @@ describe("remote attachment protocol", () => {
 		expect(parseRemoteClientMessage('{"type":"hello","version":2,"secret":"abcdefghijklmnop"}')).toBeUndefined();
 		expect(parseRemoteClientMessage('{"type":"hello","version":1,"secret":"abcdefghijklmnop","extra":true}')).toBeUndefined();
 		expect(parseRemoteClientMessage('{"type":"prompt","version":1,"requestId":"abcdefghijklmnop","text":"bad\\u0000text"}')).toBeUndefined();
+		for (const escapedControl of ["\\t", "\\n", "\\r"]) {
+			expect(parseRemoteClientMessage(`{"type":"prompt","version":1,"requestId":"abcdefghijklmnop","text":"bad${escapedControl}text"}`)).toBeUndefined();
+		}
 		expect(parseRemoteClientMessage('{"type":"prompt","text":"missing id"}')).toBeUndefined();
 		expect(parseRemoteClientMessage("not json")).toBeUndefined();
 	});
@@ -21,6 +24,7 @@ describe("remote attachment protocol", () => {
 		expect(parseRemoteServerMessage('{"type":"tool_end","version":1,"name":"bash","isError":false,"seq":3}')).toEqual({ type: "tool_end", version: 1, name: "bash", isError: false, seq: 3 });
 		expect(parseRemoteServerMessage('{"type":"tool_end","version":1,"name":"bash","isError":false,"seq":3,"extra":true}')).toBeUndefined();
 		expect(parseRemoteServerMessage('{"type":"tool_end","name":"bash"}')).toBeUndefined();
+		expect(parseRemoteServerMessage('{"type":"assistant_text","version":1,"seq":4,"text":"line\\nbreak"}')).toBeUndefined();
 	});
 
 	it("blocks pdr_run and withholds likely sensitive assistant output", () => {

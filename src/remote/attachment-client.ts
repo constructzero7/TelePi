@@ -175,7 +175,7 @@ export class RemoteAttachmentClient {
 					pending.resolve(event);
 				}
 			}
-			if (event.type === "error") this.rejectAllPending(new RemoteAttachmentError(event.code));
+			if (event.type === "error") this.rejectAllPending(new RemoteAttachmentError(event.code, true));
 			for (const listener of this.eventListeners) listener(event);
 		}
 	}
@@ -206,7 +206,7 @@ export class RemoteAttachmentClient {
 	}
 
 	private rejectAllPending(error: Error): void {
-		for (const [requestId] of this.pendingPrompts) this.rejectPending(requestId, error);
+		for (const requestId of this.pendingPrompts.keys()) this.rejectPending(requestId, error);
 	}
 
 	private write(message: Parameters<typeof encodeRemoteMessage>[0]): void {
@@ -216,5 +216,5 @@ export class RemoteAttachmentClient {
 }
 
 export class RemoteAttachmentError extends Error {
-	constructor(readonly code: RemoteErrorCode) { super(code); }
+	constructor(readonly code: RemoteErrorCode, readonly reportedByServer = false) { super(code); }
 }

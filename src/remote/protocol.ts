@@ -88,7 +88,7 @@ function parseObject(raw: string): UnknownRecord | undefined {
 }
 function hasExactKeys(value: UnknownRecord, keys: string[]): boolean { const actual = Object.keys(value).sort(); return actual.length === keys.length && actual.every((key, index) => key === [...keys].sort()[index]); }
 function byteLength(value: string): number { return Buffer.byteLength(value, "utf8"); }
-function hasControlCharacters(value: string): boolean { return /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(value); }
+function hasControlCharacters(value: string): boolean { return /[\u0000-\u001F\u007F]/.test(value); }
 function isSafeText(value: unknown, limit: number): value is string { return typeof value === "string" && value.length > 0 && byteLength(value) <= limit && !hasControlCharacters(value); }
 function isSecret(value: unknown): value is string { return typeof value === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(value); }
 function isRequestId(value: unknown): value is string { return typeof value === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(value); }

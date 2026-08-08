@@ -1,4 +1,4 @@
-// Kept dependency-free because Pi loads terminal extensions outside TelePi's package runtime.
+// Kept dependency-free because Pi loads this nested terminal extension outside TelePi's package runtime.
 export const REMOTE_PROTOCOL_VERSION = 1;
 export const REMOTE_MAX_LINE_BYTES = 16 * 1024;
 export const REMOTE_MAX_PROMPT_BYTES = 8_000;
@@ -59,7 +59,7 @@ export function sanitizeToolName(name: string): string { return isToolName(name)
 function parseObject(raw: string): UnknownRecord | undefined { if (byteLength(raw) > REMOTE_MAX_LINE_BYTES || hasControlCharacters(raw)) return undefined; try { const value: unknown = JSON.parse(raw); return value && typeof value === "object" && !Array.isArray(value) ? value as UnknownRecord : undefined; } catch { return undefined; } }
 function hasExactKeys(value: UnknownRecord, keys: string[]): boolean { const actual = Object.keys(value).sort(); const expected = [...keys].sort(); return actual.length === expected.length && actual.every((key, index) => key === expected[index]); }
 function byteLength(value: string): number { return Buffer.byteLength(value, "utf8"); }
-function hasControlCharacters(value: string): boolean { return /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(value); }
+function hasControlCharacters(value: string): boolean { return /[\u0000-\u001F\u007F]/.test(value); }
 function isSafeText(value: unknown, limit: number): value is string { return typeof value === "string" && value.length > 0 && byteLength(value) <= limit && !hasControlCharacters(value); }
 function isSecret(value: unknown): value is string { return typeof value === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(value); }
 function isRequestId(value: unknown): value is string { return typeof value === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(value); }

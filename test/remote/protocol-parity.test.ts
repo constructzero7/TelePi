@@ -7,7 +7,7 @@ import {
 	parseRemoteClientMessage as parseExtensionClient,
 	parseRemoteServerMessage as parseExtensionServer,
 	sanitizeRemoteText as sanitizeExtensionText,
-} from "../../extensions/telepi-remote-protocol.ts";
+} from "../../extensions/telepi-remote/protocol.ts";
 
 describe("standalone extension protocol parity", () => {
 	it("keeps the dependency-free terminal parser behavior aligned with the package parser", () => {

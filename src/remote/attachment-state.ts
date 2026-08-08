@@ -82,9 +82,21 @@ export class RemoteAttachmentState {
 		if (!this.attachment || !sameTarget(this.attachment.target, target)) {
 			throw new Error("Remote attachment is not active.");
 		}
-		const delivery = await this.attachment.client.sendPrompt(text);
-		if (delivery === "queued") {
-			await this.sendNotice(target, "Queued as the one allowed follow-up for the terminal session.");
+		try {
+			const delivery = await this.attachment.client.sendPrompt(text);
+			if (delivery === "queued") {
+				await this.sendNotice(target, "Queued as the one allowed follow-up for the terminal session.");
+			}
+		} catch (error) {
+			// A server rejection is synchronously sent through handleEvent first,
+			// preserving its wire order against following status events. Local client
+			// validation has no matching event, so it is noticed here exactly once.
+			if (error instanceof RemoteAttachmentError) {
+				if (error.reportedByServer) return;
+				await this.sendNotice(target, remoteErrorMessage(error.code));
+				return;
+			}
+			throw error;
 		}
 	}
 
