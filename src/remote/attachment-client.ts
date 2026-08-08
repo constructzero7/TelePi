@@ -15,7 +15,7 @@ const ATTACH_TIMEOUT_MS = 5_000;
 const DEFAULT_PROMPT_RESPONSE_TIMEOUT_MS = 10_000;
 
 type PendingRequest = {
-	resolve: (message: Extract<RemoteServerMessage, { type: "accepted" }>) => void;
+	resolve: () => void;
 	reject: (error: Error) => void;
 	timeout: ReturnType<typeof setTimeout>;
 };
@@ -85,7 +85,7 @@ export class RemoteAttachmentClient {
 		});
 	}
 
-	async sendPrompt(text: string): Promise<"now" | "queued"> {
+	async sendPrompt(text: string): Promise<void> {
 		if (!this.attached) throw new Error("Remote attachment is not active.");
 		if (!text.trim() || Buffer.byteLength(text, "utf8") > REMOTE_MAX_PROMPT_BYTES) {
 			throw new RemoteAttachmentError("invalid_message");
@@ -99,7 +99,7 @@ export class RemoteAttachmentClient {
 				pending.reject(new Error("Remote prompt response timed out."));
 			}, this.promptResponseTimeoutMs);
 			this.pendingPrompts.set(requestId, {
-				resolve: (message) => resolve(message.delivery),
+				resolve,
 				reject,
 				timeout,
 			});
@@ -172,7 +172,7 @@ export class RemoteAttachmentClient {
 				if (pending) {
 					this.pendingPrompts.delete(event.requestId);
 					clearTimeout(pending.timeout);
-					pending.resolve(event);
+					pending.resolve();
 				}
 			}
 			if (event.type === "error") this.rejectAllPending(new RemoteAttachmentError(event.code, true));

@@ -12,7 +12,7 @@ export type RemoteClientMessage =
 	| { type: "detach"; version: 1 };
 export type RemoteServerMessage =
 	| { type: "attached"; version: 1; seq: number; state: RemoteState }
-	| { type: "accepted"; version: 1; seq: number; requestId: string; delivery: "now" | "queued" }
+	| { type: "accepted"; version: 1; seq: number; requestId: string }
 	| { type: "status"; version: 1; seq: number; state: RemoteState; attached: boolean }
 	| { type: "assistant_text"; version: 1; seq: number; text: string }
 	| { type: "tool_start"; version: 1; seq: number; name: string }
@@ -39,7 +39,7 @@ export function parseRemoteServerMessage(raw: string): RemoteServerMessage | und
 	const base = { version: 1 as const, seq: value.seq };
 	switch (value.type) {
 		case "attached": return hasExactKeys(value, ["type", "version", "seq", "state"]) && isState(value.state) ? { type: "attached", ...base, state: value.state } : undefined;
-		case "accepted": return hasExactKeys(value, ["type", "version", "seq", "requestId", "delivery"]) && isRequestId(value.requestId) && (value.delivery === "now" || value.delivery === "queued") ? { type: "accepted", ...base, requestId: value.requestId, delivery: value.delivery } : undefined;
+		case "accepted": return hasExactKeys(value, ["type", "version", "seq", "requestId"]) && isRequestId(value.requestId) ? { type: "accepted", ...base, requestId: value.requestId } : undefined;
 		case "status": return hasExactKeys(value, ["type", "version", "seq", "state", "attached"]) && isState(value.state) && typeof value.attached === "boolean" ? { type: "status", ...base, state: value.state, attached: value.attached } : undefined;
 		case "assistant_text": return hasExactKeys(value, ["type", "version", "seq", "text"]) && isSafeText(value.text, REMOTE_MAX_TEXT_BYTES) ? { type: "assistant_text", ...base, text: value.text } : undefined;
 		case "tool_start": return hasExactKeys(value, ["type", "version", "seq", "name"]) && isToolName(value.name) ? { type: "tool_start", ...base, name: value.name } : undefined;

@@ -41,8 +41,8 @@ describe("telepi remote extension lifecycle", () => {
 		const client = new RemoteAttachmentClient(path.join(directory, "attachment-v1.sock"));
 		await client.attach(secret);
 
-		await expect(client.sendPrompt("continue safely")).resolves.toBe("now");
-		expect(sent).toHaveBeenCalledWith("continue safely", { deliverAs: "followUp" });
+		await expect(client.sendPrompt("continue safely")).resolves.toBeUndefined();
+		expect(sent).toHaveBeenLastCalledWith(expect.stringContaining("continue safely"), { deliverAs: "followUp" });
 		await expect(client.sendPrompt("a second prompt")).rejects.toMatchObject({ code: "bridge_busy" });
 
 		const pdr = await emitOne("tool_call", { type: "tool_call", toolName: "pdr_run", toolCallId: "pdr" }, context(true));
@@ -53,6 +53,7 @@ describe("telepi remote extension lifecycle", () => {
 		await new Promise((resolve) => setTimeout(resolve, 20));
 		// The accepted remote turn still owns a PDR gate until Pi settles, even after socket detach.
 		expect(await emitOne("tool_call", { type: "tool_call", toolName: "pdr_run", toolCallId: "late-pdr" }, context(true))).toMatchObject({ block: true });
+		await emit("message_start", { type: "message_start", message: { role: "user", content: sent.mock.calls[0]![0] } });
 		await emit("agent_settled", { type: "agent_settled" });
 		expect(await emitOne("tool_call", { type: "tool_call", toolName: "pdr_run", toolCallId: "after-settle" }, context(true))).toEqual({});
 
@@ -60,29 +61,46 @@ describe("telepi remote extension lifecycle", () => {
 		await expect(new RemoteAttachmentClient(path.join(directory, "attachment-v1.sock")).attach(secret)).rejects.toThrow("unavailable");
 	});
 
-	it("reports truthful delivery and only watchdogs an idle injection that never starts", async () => {
+	it("fails closed when a remote marker is not observed and stop/start does not reset it", async () => {
 		await command.handler("start", context(true));
 		const secret = notices.at(-1)!.match(/\/attach ([A-Za-z0-9_-]+)/)![1];
 		const client = new RemoteAttachmentClient(path.join(directory, "attachment-v1.sock"));
 		await client.attach(secret);
-		const events: unknown[] = [];
-		client.onEvent((event) => events.push(event));
-
-		vi.useFakeTimers();
-		await expect(client.sendPrompt("idle dispatch")).resolves.toBe("now");
-		await vi.advanceTimersByTimeAsync(5_000);
-		await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ type: "error", code: "remote_disabled" })));
-		await expect(client.sendPrompt("after watchdog")).resolves.toBe("now");
-		await emit("agent_settled", { type: "agent_settled" });
-
+		await expect(client.sendPrompt("marker lost")).resolves.toBeUndefined();
 		await emit("agent_start", { type: "agent_start" });
-		await expect(client.sendPrompt("busy queue")).resolves.toBe("queued");
-		await vi.advanceTimersByTimeAsync(20_000);
-		expect(events.filter((event) => (event as { type: string }).type === "error")).toHaveLength(1);
-		await expect(client.sendPrompt("second busy queue")).rejects.toMatchObject({ code: "bridge_busy" });
 		await emit("agent_settled", { type: "agent_settled" });
-		await expect(client.sendPrompt("after busy settle")).resolves.toBe("now");
-		vi.useRealTimers();
+		await expect(client.sendPrompt("still locked")).rejects.toMatchObject({ code: "bridge_busy" });
+		expect(await emitOne("tool_call", { type: "tool_call", toolName: "pdr_run", toolCallId: "locked" }, context(true))).toMatchObject({ block: true });
+		await command.handler("stop", context(true));
+		await command.handler("start", context(true));
+		client.close(false);
+	});
+
+	it("releases a busy follow-up only after its matching user marker is observed", async () => {
+		await command.handler("start", context(false));
+		const secret = notices.at(-1)!.match(/\/attach ([A-Za-z0-9_-]+)/)![1];
+		const client = new RemoteAttachmentClient(path.join(directory, "attachment-v1.sock"));
+		await client.attach(secret);
+		await expect(client.sendPrompt("busy remote prompt")).resolves.toBeUndefined();
+		const marked = sent.mock.calls[0]![0] as string;
+		expect(marked).toContain("<!--telepi-remote:");
+		expect(await emitOne("input", { type: "input", source: "interactive", text: "terminal input" }, context(true))).toEqual({ action: "handled" });
+		await emit("message_start", { type: "message_start", message: { role: "user", content: marked } });
+		await emit("agent_settled", { type: "agent_settled" });
+		await expect(client.sendPrompt("next prompt")).resolves.toBeUndefined();
+		client.close(false);
+	});
+
+	it("rejects remote dispatch during an unstarted nonremote preflight", async () => {
+		await command.handler("start", context(true));
+		const secret = notices.at(-1)!.match(/\/attach ([A-Za-z0-9_-]+)/)![1];
+		const client = new RemoteAttachmentClient(path.join(directory, "attachment-v1.sock"));
+		await client.attach(secret);
+		expect(await emitOne("input", { type: "input", source: "interactive", text: "terminal preflight" }, context(true))).toEqual({ action: "continue" });
+		await expect(client.sendPrompt("must wait")).rejects.toMatchObject({ code: "remote_disabled" });
+		await emit("agent_start", { type: "agent_start" });
+		await emit("agent_settled", { type: "agent_settled" });
+		await expect(client.sendPrompt("can dispatch now")).resolves.toBeUndefined();
 		client.close(false);
 	});
 
@@ -119,6 +137,27 @@ describe("telepi remote extension lifecycle", () => {
 			socket.on("connect", () => socket.write(`${JSON.stringify({ type: "hello", version: 1, secret })}\n`));
 		});
 		expect(lines).toEqual([expect.objectContaining({ type: "attached", state: "busy" })]);
+	});
+
+	it("does not expose live events to unauthenticated peers and still accepts an authorized client", async () => {
+		await command.handler("start", context(true));
+		const secret = notices.at(-1)!.match(/\/attach ([A-Za-z0-9_-]+)/)![1];
+		const leaked: string[] = [];
+		const unauthenticated = net.createConnection(path.join(directory, "attachment-v1.sock"));
+		unauthenticated.setEncoding("utf8");
+		unauthenticated.on("data", (chunk: string) => leaked.push(chunk));
+		await new Promise<void>((resolve) => unauthenticated.once("connect", resolve));
+		await emit("agent_start", { type: "agent_start" });
+		await new Promise((resolve) => setTimeout(resolve, 25));
+		expect(leaked).toEqual([]);
+		const client = new RemoteAttachmentClient(path.join(directory, "attachment-v1.sock"));
+		await client.attach(secret);
+		const events: unknown[] = [];
+		client.onEvent((event) => events.push(event));
+		await emit("agent_settled", { type: "agent_settled" });
+		await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ type: "settled" })));
+		unauthenticated.destroy();
+		client.close(false);
 	});
 
 	it("is discovered as one nested Pi extension entrypoint by Pi 0.82.1 and 0.84.1", async () => {

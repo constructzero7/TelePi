@@ -44,7 +44,7 @@ describe("attachment-only bot", () => {
 							socket.write('{"type":"error","version":1,"code":"bridge_busy","seq":2}\n');
 							socket.write('{"type":"status","version":1,"state":"busy","attached":true,"seq":3}\n');
 						} else {
-							socket.write(`${JSON.stringify({ type: "accepted", version: 1, requestId: message.requestId, delivery: "now", seq: 2 })}\n`);
+							socket.write(`${JSON.stringify({ type: "accepted", version: 1, requestId: message.requestId, seq: 2 })}\n`);
 						}
 					}
 					if (message.type === "status") {

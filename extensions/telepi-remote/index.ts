@@ -20,7 +20,6 @@ import {
 
 const PAIRING_TTL_MS = 10 * 60_000;
 const MAX_PENDING_SOCKET_BYTES = 64 * 1024;
-const DISPATCH_START_TIMEOUT_MS = 5_000;
 type WithoutEnvelope<T> = T extends unknown ? Omit<T, "version" | "seq"> : never;
 type ServerEvent = WithoutEnvelope<RemoteServerMessage>;
 
@@ -37,14 +36,16 @@ export function getRemoteSocketPath(env: NodeJS.ProcessEnv = process.env): strin
 export default function registerTelePiRemote(pi: ExtensionAPI): void {
 	let server: Server | undefined;
 	let client: Socket | undefined;
-	let clientBuffer = "";
+	const pendingClients = new Set<Socket>();
 	let pairingSecret: string | undefined;
 	let pairingExpiresAt = 0;
 	let agentBusy = false;
 	let remoteAdmissionOpen = false;
 	let pdrGateActive = false;
-	let dispatchStartWatchdog: ReturnType<typeof setTimeout> | undefined;
-	let dispatchStartObserved = false;
+	let remoteMarker: string | undefined;
+	let remoteMarkedText: string | undefined;
+	let remoteMarkerObserved = false;
+	let nonRemotePreflightStarted = false;
 	let assistantText = "";
 	let sequence = 0;
 	let ownsSocket = false;
@@ -62,26 +63,27 @@ export default function registerTelePiRemote(pi: ExtensionAPI): void {
 		const line = encodeRemoteMessage({ ...message, version: REMOTE_PROTOCOL_VERSION, seq: ++sequence } as RemoteServerMessage);
 		writeLine(line);
 	};
-	const clearDispatchStartWatchdog = (): void => {
-		if (dispatchStartWatchdog) clearTimeout(dispatchStartWatchdog);
-		dispatchStartWatchdog = undefined;
-	};
 	const releaseRemoteAdmission = (): void => {
-		clearDispatchStartWatchdog();
 		remoteAdmissionOpen = false;
 		pdrGateActive = false;
+		remoteMarker = undefined;
+		remoteMarkedText = undefined;
+		remoteMarkerObserved = false;
 	};
 	const closeClient = (): void => {
 		if (client && !client.destroyed) client.destroy();
 		client = undefined;
-		clientBuffer = "";
+	};
+	const closePendingClient = (): void => {
+		for (const socket of pendingClients) if (!socket.destroyed) socket.destroy();
+		pendingClients.clear();
 	};
 	const stop = async (): Promise<void> => {
 		stopping = true;
-		clearDispatchStartWatchdog();
 		pairingSecret = undefined;
 		pairingExpiresAt = 0;
 		closeClient();
+		closePendingClient();
 		if (server) {
 			const current = server;
 			server = undefined;
@@ -101,8 +103,11 @@ export default function registerTelePiRemote(pi: ExtensionAPI): void {
 		pairingSecret = randomBytes(24).toString("base64url");
 		pairingExpiresAt = Date.now() + PAIRING_TTL_MS;
 		const created = net.createServer((socket) => {
-			if (attached()) { socket.end(encodeRemoteMessage({ type: "error", version: 1, seq: ++sequence, code: "already_attached" })); return; }
-			configureClient(socket);
+			if (attached()) {
+				socket.end(encodeRemoteMessage({ type: "error", version: 1, seq: ++sequence, code: "already_attached" }));
+				return;
+			}
+			configurePendingClient(socket);
 		});
 		server = created;
 		try {
@@ -122,35 +127,47 @@ export default function registerTelePiRemote(pi: ExtensionAPI): void {
 			throw error;
 		}
 	};
-	const configureClient = (socket: Socket): void => {
-		client = socket;
+	const configurePendingClient = (socket: Socket): void => {
+		pendingClients.add(socket);
 		socket.setEncoding("utf8");
 		const helloTimeout = setTimeout(() => socket.destroy(), 5_000);
 		let authenticated = false;
+		let buffer = "";
+		const writeHandshakeError = (code: RemoteErrorCode): void => {
+			socket.write(encodeRemoteMessage({ type: "error", version: 1, seq: ++sequence, code }));
+		};
 		socket.on("data", (chunk: string) => {
-			if (client !== socket) return;
-			clientBuffer += chunk;
-			if (Buffer.byteLength(clientBuffer, "utf8") > REMOTE_MAX_LINE_BYTES * 2) { socket.destroy(); return; }
+			if (!pendingClients.has(socket) && client !== socket) return;
+			buffer += chunk;
+			if (Buffer.byteLength(buffer, "utf8") > REMOTE_MAX_LINE_BYTES * 2) { socket.destroy(); return; }
 			let newlineIndex: number;
-			while ((newlineIndex = clientBuffer.indexOf("\n")) >= 0) {
-				const line = clientBuffer.slice(0, newlineIndex);
-				clientBuffer = clientBuffer.slice(newlineIndex + 1);
+			while ((newlineIndex = buffer.indexOf("\n")) >= 0) {
+				const line = buffer.slice(0, newlineIndex);
+				buffer = buffer.slice(newlineIndex + 1);
 				if (Buffer.byteLength(line, "utf8") > REMOTE_MAX_LINE_BYTES) { socket.destroy(); return; }
 				const message = parseRemoteClientMessage(line);
-				if (!message) { enqueue({ type: "error", code: "invalid_message" }); socket.destroy(); return; }
+				if (!message) { writeHandshakeError("invalid_message"); socket.destroy(); return; }
 				if (!authenticated) {
-					if (!isValidHello(message)) { enqueue({ type: "error", code: pairingErrorCode() }); socket.destroy(); return; }
+					if (!isValidHello(message)) { writeHandshakeError(pairingErrorCode()); socket.destroy(); return; }
 					authenticated = true;
 					clearTimeout(helloTimeout);
 					pairingSecret = undefined;
 					pairingExpiresAt = 0;
+					pendingClients.delete(socket);
+					for (const other of pendingClients) if (!other.destroyed) other.destroy();
+					pendingClients.clear();
+					client = socket;
 					enqueue({ type: "attached", state: state() });
 					continue;
 				}
 				handleClientMessage(message);
 			}
 		});
-		socket.on("close", () => { clearTimeout(helloTimeout); if (client === socket) closeClient(); });
+		socket.on("close", () => {
+			clearTimeout(helloTimeout);
+			pendingClients.delete(socket);
+			if (client === socket) closeClient();
+		});
 		socket.on("error", () => socket.destroy());
 	};
 	const isValidHello = (message: RemoteClientMessage): message is Extract<RemoteClientMessage, { type: "hello" }> =>
@@ -169,25 +186,19 @@ export default function registerTelePiRemote(pi: ExtensionAPI): void {
 		if (!text || isPdrRunPrompt(text)) {
 			enqueue({ type: "error", code: isPdrRunPrompt(text) ? "pdr_run_disabled" : "invalid_message" }); return;
 		}
-		if (text.startsWith("/") || stopping || remoteAdmissionOpen) {
+		if (text.startsWith("/") || stopping || remoteAdmissionOpen || (nonRemotePreflightStarted && !agentBusy)) {
 			enqueue({ type: "error", code: remoteAdmissionOpen ? "bridge_busy" : "remote_disabled" }); return;
 		}
 		remoteAdmissionOpen = true;
 		pdrGateActive = true;
-		dispatchStartObserved = false;
+		remoteMarkerObserved = false;
+		remoteMarker = `<!--telepi-remote:${randomBytes(12).toString("base64url")}-->`;
+		const markedText = `${text}\n${remoteMarker}`;
+		remoteMarkedText = markedText;
 		try {
-			pi.sendUserMessage(text, { deliverAs: "followUp" });
-			const delivery = agentBusy ? "queued" : "now";
-			enqueue({ type: "accepted", requestId: message.requestId, delivery });
-			if (delivery !== "now" || dispatchStartObserved) return;
-			dispatchStartWatchdog = setTimeout(() => {
-				if (!remoteAdmissionOpen) return;
-				releaseRemoteAdmission();
-				enqueue({ type: "error", code: "remote_disabled" });
-				enqueue({ type: "status", state: state(), attached: attached() });
-			}, DISPATCH_START_TIMEOUT_MS);
+			pi.sendUserMessage(markedText, { deliverAs: "followUp" });
+			enqueue({ type: "accepted", requestId: message.requestId });
 		} catch {
-			releaseRemoteAdmission();
 			enqueue({ type: "error", code: "remote_disabled" });
 			enqueue({ type: "status", state: state(), attached: attached() });
 		}
@@ -206,16 +217,27 @@ export default function registerTelePiRemote(pi: ExtensionAPI): void {
 				return;
 			}
 			if (action === "stop") { await stop(); ctx.ui.notify("Remote attachment stopped.", "info"); return; }
-			if (action === "status") { ctx.ui.notify(`Remote attachment: ${server ? "ready" : "stopped"}; Telegram: ${attached() ? "attached" : "detached"}; Pi: ${state()}.`, "info"); return; }
+			if (action === "status") { ctx.ui.notify(`Remote attachment: ${server ? "ready" : "stopped"}; Telegram: ${attached() ? "attached" : "detached"}; Pi: ${state()}; remote dispatch: ${remoteAdmissionOpen ? "pending (fail-closed)" : "none"}.`, "info"); return; }
 			ctx.ui.notify("Usage: /remote <start|stop|status>", "warning");
 		},
 	});
-	pi.on("agent_start", () => { dispatchStartObserved = true; clearDispatchStartWatchdog(); agentBusy = true; enqueue({ type: "status", state: "busy", attached: attached() }); });
+	pi.on("agent_start", () => { agentBusy = true; enqueue({ type: "status", state: "busy", attached: attached() }); });
+	pi.on("message_start", (event) => {
+		if (remoteAdmissionOpen && remoteMarker && event.message.role === "user" && messageContainsMarker(event.message.content, remoteMarker)) {
+			remoteMarkerObserved = true;
+		}
+	});
 	pi.on("message_update", (event) => { if (event.assistantMessageEvent.type === "text_delta") assistantText = `${assistantText}${event.assistantMessageEvent.delta}`.slice(0, 8_000); });
 	pi.on("message_end", (event) => { if (event.message.role !== "assistant") return; const text = sanitizeRemoteText(assistantText); assistantText = ""; if (text) enqueue({ type: "assistant_text", text }); });
 	pi.on("tool_execution_start", (event) => enqueue({ type: "tool_start", name: sanitizeToolName(event.toolName) }));
 	pi.on("tool_execution_end", (event) => enqueue({ type: "tool_end", name: sanitizeToolName(event.toolName), isError: event.isError }));
-	pi.on("agent_settled", () => { agentBusy = false; releaseRemoteAdmission(); enqueue({ type: "settled" }); enqueue({ type: "status", state: "idle", attached: attached() }); });
+	pi.on("agent_settled", () => {
+		agentBusy = false;
+		nonRemotePreflightStarted = false;
+		if (remoteAdmissionOpen && remoteMarkerObserved) releaseRemoteAdmission();
+		enqueue({ type: "settled" });
+		enqueue({ type: "status", state: "idle", attached: attached() });
+	});
 	pi.on("tool_call", (event, ctx) => {
 		if ((!attached() && !pdrGateActive) || event.toolName !== "pdr_run") return {};
 		enqueue({ type: "error", code: "pdr_run_disabled" });
@@ -223,15 +245,29 @@ export default function registerTelePiRemote(pi: ExtensionAPI): void {
 		return { block: true, reason: "pdr_run is disabled while remote attachment is enabled." };
 	});
 	pi.on("input", (event, ctx) => {
-		if (!attached() || !isPdrRunPrompt(event.text)) return { action: "continue" };
-		enqueue({ type: "error", code: "pdr_run_disabled" });
-		ctx.ui.notify("pdr_run is unavailable while remote attachment is enabled.", "warning");
-		return { action: "handled" };
+		const matchingRemoteInput = remoteAdmissionOpen && event.source === "extension" && event.text === remoteMarkedText;
+		if (remoteAdmissionOpen) {
+			if (matchingRemoteInput) return { action: "continue" };
+			ctx.ui.notify("Input is blocked while remote dispatch is pending; Pi cannot safely correlate completion.", "warning");
+			return { action: "handled" };
+		}
+		if (attached() && isPdrRunPrompt(event.text)) {
+			enqueue({ type: "error", code: "pdr_run_disabled" });
+			ctx.ui.notify("pdr_run is unavailable while remote attachment is enabled.", "warning");
+			return { action: "handled" };
+		}
+		nonRemotePreflightStarted = true;
+		return { action: "continue" };
 	});
 	pi.on("session_shutdown", async () => { await stop(); });
 }
 
 function secretsMatch(expected: string, actual: string): boolean { const a = Buffer.from(expected); const b = Buffer.from(actual); return a.length === b.length && timingSafeEqual(a, b); }
+function messageContainsMarker(content: unknown, marker: string): boolean {
+	if (typeof content === "string") return content.includes(marker);
+	if (!Array.isArray(content)) return false;
+	return content.some((part) => typeof part === "object" && part !== null && "text" in part && typeof part.text === "string" && part.text.includes(marker));
+}
 async function ensureRuntimeDirectory(directory: string): Promise<void> { await mkdir(directory, { recursive: true, mode: 0o700 }); await chmod(directory, 0o700); const details = await lstat(directory); const ownerId = process.getuid?.(); if (ownerId === undefined || !details.isDirectory() || details.uid !== ownerId) throw new Error("Remote runtime directory is not owner-only."); }
 async function pathExists(target: string): Promise<boolean> { try { await lstat(target); return true; } catch (error) { if (isMissingPathError(error)) return false; throw error; } }
 function isMissingPathError(error: unknown): boolean { return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT"; }

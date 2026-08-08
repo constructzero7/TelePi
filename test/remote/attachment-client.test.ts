@@ -29,7 +29,7 @@ describe("RemoteAttachmentClient", () => {
 						if (message.text === "blocked") {
 							socket.write('{"type":"error","version":1,"code":"pdr_run_disabled","seq":2}\n');
 						} else {
-							socket.write(`${JSON.stringify({ type: "accepted", version: 1, requestId: message.requestId, delivery: "queued", seq: 2 })}\n`);
+							socket.write(`${JSON.stringify({ type: "accepted", version: 1, requestId: message.requestId, seq: 2 })}\n`);
 						}
 					}
 				}
@@ -46,7 +46,7 @@ describe("RemoteAttachmentClient", () => {
 	it("pairs and acknowledges one serialized prompt delivery", async () => {
 		const client = new RemoteAttachmentClient(socketPath);
 		await expect(client.attach("pairing-secret")).resolves.toEqual({ type: "attached", version: 1, seq: 1, state: "idle" });
-		await expect(client.sendPrompt("continue the task")).resolves.toBe("queued");
+		await expect(client.sendPrompt("continue the task")).resolves.toBeUndefined();
 		client.close();
 	});
 
