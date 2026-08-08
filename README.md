@@ -8,6 +8,8 @@ TelePi is a Telegram bridge for the [Pi coding agent](https://github.com/badlogi
 
 Early open-source release: **80+ stars, 13 forks, and hundreds of npm downloads**. Current npm release: `@futurelab-studio/telepi` **v0.4.2**, with macOS `launchd`, Linux `systemd --user`, image prompts, prompt inbox, local/cloud voice transcription, and Pi command bridging. Read the [Futurelab TelePi deep dive](https://futurelab.studio/blog/telepi-telegram-remote-control-for-pi/) for the longer story.
 
+> **Synchronized Remote Control:** the local, terminal-owned offline attachment spike is merged but is not a general Remote v1 release or an installation path. Its verified Pi API limitation, proposed ownership-lease seam, and separately approved foreground-gate envelope are in [the pre-gate technical record](docs/remote-v1-pregate-architecture-and-foreground-validation.md). Do not infer Telegram, provider, service, or deployment authority from that record.
+
 > **Demo placeholder:** GIF coming soon. The core loop is: Pi CLI `/handoff` → Telegram text/voice/image prompt → `/handback` → resume the same Pi session in your terminal.
 
 ## Try it in 5 minutes

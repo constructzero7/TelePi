@@ -2,6 +2,8 @@
 
 This is a deliberately narrow, local-only implementation of synchronized Remote Control. The terminal Pi process remains the session owner; a separately started attachment-only Telegram bot can attach to that existing process through an owner-only Unix socket.
 
+The next proposed v1 gate, verified Pi API limitation, and one-off foreground-validation envelope are recorded in [Synchronized Remote Control v1 — pre-gate architecture and foreground validation](remote-v1-pregate-architecture-and-foreground-validation.md). That record is documentation only; this spike remains offline until separate live approval.
+
 ## Explicit mode boundary
 
 Start the Telegram side only with `TELEPI_REMOTE_ATTACHMENT_ONLY=true`. That mode requires exactly one `TELEGRAM_ALLOWED_USER_IDS` value. TelePi does **not** construct a `PiSessionRegistry`, a Pi session, prompt inbox, extension-dialog adapter, media/voice handler, callback surface, or normal session-management bot. It exposes only `/attach <secret>`, `/detach`, `/status`, and ordinary text prompts.
@@ -20,4 +22,4 @@ The terminal Pi extension is the nested `extensions/telepi-remote/` directory (`
 
 ## Authority
 
-This is offline implementation and test coverage only. It does not authorize installing the extension, starting a Telegram bot, contacting Telegram, using provider credentials, or running a live attachment validation. Telegram access remains separately gated by the configured allowlist; no claim here authorizes live Telegram use. Those remain separately approved steps.
+This is offline implementation and test coverage only. It does not authorize installing the extension, starting a Telegram bot, contacting Telegram, using provider credentials, or running a live attachment validation. Telegram access remains separately gated by the configured allowlist; no claim here authorizes live Telegram use. Those remain separately approved steps. The separate documentation-only gate record does not change that authority boundary.
