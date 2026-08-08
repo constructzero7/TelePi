@@ -26,6 +26,7 @@ describe("loadConfig", () => {
     delete process.env.TELEGRAM_ALLOWED_USER_IDS;
     delete process.env.PI_MODEL;
     delete process.env.PI_SESSION_PATH;
+		delete process.env.TELEPI_SESSION_ROOTS;
     delete process.env.TOOL_VERBOSITY;
     delete process.env.TELEPI_CONFIG;
     delete process.env.TELEPI_WORKSPACE;
@@ -56,6 +57,7 @@ describe("loadConfig", () => {
       telegramAllowedUserIdSet: new Set([123, 456]),
       workspace: cwdDir,
       piSessionPath: "/tmp/session.jsonl",
+			sessionRoots: [],
       piModel: "anthropic/claude-sonnet-4-5",
       toolVerbosity: "all",
       promptInboxDir: undefined,
@@ -104,6 +106,28 @@ describe("loadConfig", () => {
 
     expect(config.piModel).toBeUndefined();
     expect(config.piSessionPath).toBeUndefined();
+		expect(config.sessionRoots).toEqual([]);
+  });
+
+  it("parses additive absolute TELEPI_SESSION_ROOTS", () => {
+    process.env.TELEGRAM_BOT_TOKEN = "bot-token";
+    process.env.TELEGRAM_ALLOWED_USER_IDS = "123";
+    process.env.TELEPI_SESSION_ROOTS = " /srv/pi-sessions, /mnt/archive , /srv/pi-sessions ";
+
+    expect(loadConfig().sessionRoots).toEqual([
+      "/srv/pi-sessions",
+      "/mnt/archive",
+    ]);
+  });
+
+  it("rejects relative TELEPI_SESSION_ROOTS entries", () => {
+    process.env.TELEGRAM_BOT_TOKEN = "bot-token";
+    process.env.TELEGRAM_ALLOWED_USER_IDS = "123";
+    process.env.TELEPI_SESSION_ROOTS = "relative/sessions";
+
+    expect(() => loadConfig()).toThrow(
+      "TELEPI_SESSION_ROOTS entries must be absolute paths.",
+    );
   });
 
   it.each(["all", "summary", "errors-only", "none"] as const)(

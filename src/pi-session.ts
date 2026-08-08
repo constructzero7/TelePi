@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import path from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, ImageContent, Model } from "@earendil-works/pi-ai";
@@ -31,7 +30,8 @@ import {
 } from "./model-scope.js";
 import {
 	readSessionHeader,
-	resolveSessionPathForRuntime,
+	createSessionPathPolicy,
+	resolveAuthorizedSessionPath,
 	resolveWorkspacePathForRuntime,
 } from "./pi-session-paths.js";
 import { createProviderResponseNoticeExtension } from "./provider-response-notices.js";
@@ -805,7 +805,14 @@ export class PiSessionService {
 			name?: string;
 		}>
 	> {
-		const sessions = await SessionManager.listAll();
+		const policy = this.getSessionPathPolicy();
+		const sessions = (await SessionManager.listAll()).flatMap((session) => {
+			try {
+				return [{ ...session, path: resolveAuthorizedSessionPath(session.path, policy) }];
+			} catch {
+				return [];
+			}
+		});
 		sessions.sort((a, b) => b.modified.getTime() - a.modified.getTime());
 		return sessions.map((s) => ({
 			id: s.id,
@@ -819,7 +826,7 @@ export class PiSessionService {
 	}
 
 	async listWorkspaces(): Promise<string[]> {
-		const sessions = await SessionManager.listAll();
+		const sessions = await this.listAllSessions();
 		const workspaces = new Set<string>();
 		for (const session of sessions) {
 			if (session.cwd) {
@@ -931,30 +938,31 @@ export class PiSessionService {
 			);
 		}
 
-		const remappedReferencePath =
-			resolveSessionPathForRuntime(normalizedReference);
 		const looksLikePath =
 			normalizedReference.includes("/") ||
 			normalizedReference.includes("\\") ||
 			normalizedReference.endsWith(".jsonl") ||
 			normalizedReference.startsWith("~");
 		if (looksLikePath) {
-			if (!existsSync(remappedReferencePath)) {
+			let authorizedPath: string;
+			try {
+				authorizedPath = resolveAuthorizedSessionPath(
+					normalizedReference,
+					this.getSessionPathPolicy(),
+				);
+			} catch {
 				throw new SessionReferenceResolutionError(
-					`Saved session not found: ${normalizedReference}`,
+					"Saved session is not available.",
 				);
 			}
 
-			const header = readSessionHeader(remappedReferencePath);
+			const header = readSessionHeader(authorizedPath);
 
 			let indexedWorkspace: string | undefined;
 			try {
 				const indexedMatch = (await this.listAllSessions()).find(
 					(session) =>
-						session.path === normalizedReference ||
-						session.path === remappedReferencePath ||
-						resolveSessionPathForRuntime(session.path) ===
-							remappedReferencePath,
+						session.path === authorizedPath,
 				);
 				indexedWorkspace = indexedMatch?.cwd;
 			} catch {
@@ -965,8 +973,8 @@ export class PiSessionService {
 				indexedWorkspace ?? header?.cwd,
 			);
 			return {
-				id: header?.id ?? path.basename(remappedReferencePath),
-				path: remappedReferencePath,
+				id: header?.id ?? path.basename(authorizedPath),
+				path: authorizedPath,
 				cwd: workspaceResolution.cwd,
 				...(workspaceResolution.workspaceWarning
 					? { workspaceWarning: workspaceResolution.workspaceWarning }
@@ -1070,10 +1078,11 @@ export class PiSessionService {
 		request?: string | PiSessionSwitchOptions,
 	): Promise<PiSessionSwitchResult> {
 		const options = normalizeSwitchSessionOptions(request);
-		const resolvedReference =
-			await this.tryResolveSessionReference(sessionPath);
-		const runtimeSessionPath =
-			resolvedReference?.path ?? resolveSessionPathForRuntime(sessionPath);
+		const resolvedReference = await this.resolveSessionReference(sessionPath);
+		const runtimeSessionPath = resolveAuthorizedSessionPath(
+			resolvedReference.path,
+			this.getSessionPathPolicy(),
+		);
 		const effectiveWorkspace =
 			options.workspace ?? resolvedReference?.cwd ?? this.currentWorkspace;
 
@@ -1099,7 +1108,10 @@ export class PiSessionService {
 		const previousSession = this.getSession();
 		const previousWorkspace = this.currentWorkspace;
 		const result = await this.getHandle().runtime.switchSession(
-			runtimeSessionPath,
+			resolveAuthorizedSessionPath(
+				runtimeSessionPath,
+				this.getSessionPathPolicy(),
+			),
 			{
 				cwdOverride: effectiveWorkspace,
 				withSession: options.withSession,
@@ -1127,6 +1139,10 @@ export class PiSessionService {
 
 			throw error;
 		}
+	}
+
+	private getSessionPathPolicy() {
+		return createSessionPathPolicy(getAgentDir(), this.config.sessionRoots);
 	}
 
 	private resolveSessionWorkspace(workspace: string | undefined): {
@@ -1648,12 +1664,18 @@ function createSessionManager(
 ): SessionManager {
 	const sessionPath = overrideSessionPath ?? config.piSessionPath;
 	if (sessionPath) {
-		const runtimeSessionPath = resolveSessionPathForRuntime(sessionPath);
+		const runtimeSessionPath = resolveAuthorizedSessionPath(
+			sessionPath,
+			createSessionPathPolicy(getAgentDir(), config.sessionRoots),
+		);
 		const headerWorkspace = resolveWorkspacePathForRuntime(
 			readSessionHeader(runtimeSessionPath)?.cwd,
 		);
 		return SessionManager.open(
-			runtimeSessionPath,
+			resolveAuthorizedSessionPath(
+				runtimeSessionPath,
+				createSessionPathPolicy(getAgentDir(), config.sessionRoots),
+			),
 			undefined,
 			hasWorkspaceOverride ? workspace : (headerWorkspace ?? workspace),
 		);

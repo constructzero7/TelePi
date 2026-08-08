@@ -106,6 +106,7 @@ function createConfig(overrides: Partial<TelePiConfig> = {}): TelePiConfig {
 		telegramAllowedUserIdSet: new Set([ALLOWED_USER_ID]),
 		workspace: "/workspace",
 		piSessionPath: undefined,
+		sessionRoots: [],
 		piModel: undefined,
 		toolVerbosity: "summary",
 		promptInboxDir: undefined,
