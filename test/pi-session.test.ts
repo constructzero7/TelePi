@@ -1,5 +1,5 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { vi } from "vitest";
@@ -556,6 +556,19 @@ vi.mock("../src/pi-session-paths.js", async () => {
 				actual.resolveSessionPathForRuntime,
 			),
 		),
+		resolveAuthorizedSessionPath: vi.fn((sessionPath: string) =>
+			// Existing service tests use SDK mock paths rather than filesystem fixtures.
+			// The path-policy unit suite exercises the real filesystem validation.
+			(() => {
+				if (sessionPath.includes("missing.jsonl")) {
+					throw new actual.SessionPathPolicyError();
+				}
+				return mockState.resolveSessionPathForRuntime(
+					sessionPath,
+					actual.resolveSessionPathForRuntime,
+				);
+			})(),
+		),
 	};
 });
 
@@ -564,6 +577,10 @@ import {
 	PiSessionRegistry,
 	PiSessionService,
 } from "../src/pi-session.js";
+import {
+	resolveAuthorizedSessionPath,
+	SessionPathPolicyError,
+} from "../src/pi-session-paths.js";
 
 describe("PiSessionService", () => {
 	const createConfig = (
@@ -574,6 +591,7 @@ describe("PiSessionService", () => {
 		telegramAllowedUserIdSet: new Set([123]),
 		workspace: "/workspace/base",
 		piSessionPath: undefined,
+		sessionRoots: [],
 		piModel: undefined,
 		toolVerbosity: "summary",
 		promptInboxDir: undefined,
@@ -1217,7 +1235,9 @@ describe("PiSessionService", () => {
 
 	it("switches using the resolved session path when the caller passes a ~ path", async () => {
 		mockState.SessionManager.listAll.mockRejectedValueOnce(new Error("boom"));
-		const tempDir = mkdtempSync(path.join(homedir(), "telepi-session-"));
+		const tempDir = mkdtempSync(path.join(tmpdir(), "telepi-session-"));
+		const previousHome = process.env.HOME;
+		process.env.HOME = tempDir;
 
 		try {
 			const sessionPath = path.join(tempDir, "tilde-switch.jsonl");
@@ -1231,7 +1251,7 @@ describe("PiSessionService", () => {
 					cwd: tempDir,
 				})}\n`,
 			);
-			const tildePath = sessionPath.replace(homedir(), "~");
+			const tildePath = sessionPath.replace(tempDir, "~");
 			const service = await PiSessionService.create(
 				createConfig({ workspace: "/workspace/projectA" }),
 			);
@@ -1251,6 +1271,7 @@ describe("PiSessionService", () => {
 			expect(info.workspace).toBe(tempDir);
 		} finally {
 			rmSync(tempDir, { recursive: true, force: true });
+			process.env.HOME = previousHome;
 		}
 	});
 
@@ -1305,9 +1326,28 @@ describe("PiSessionService", () => {
 		expect(runtime.switchSession).not.toHaveBeenCalled();
 	});
 
+	it("revalidates the resolved path immediately before the runtime switch", async () => {
+		mockState.SessionManager.listAll.mockRejectedValueOnce(new Error("index unavailable"));
+		vi.mocked(resolveAuthorizedSessionPath)
+			.mockImplementationOnce(() => "/sessions/saved.jsonl")
+			.mockImplementationOnce(() => "/sessions/saved.jsonl")
+			.mockImplementationOnce(() => {
+				throw new SessionPathPolicyError();
+			});
+		const service = await PiSessionService.create(createConfig());
+		const runtime = mockState.createdRuntimes[0]?.runtime;
+
+		await expect(service.switchSession("/sessions/saved.jsonl")).rejects.toThrow(
+			"Saved session is not in an allowed TelePi session directory.",
+		);
+		expect(runtime.switchSession).not.toHaveBeenCalled();
+	});
+
 	it("switches using the resolved session path after handback when no handle is active", async () => {
 		mockState.SessionManager.listAll.mockRejectedValueOnce(new Error("boom"));
-		const tempDir = mkdtempSync(path.join(homedir(), "telepi-session-"));
+		const tempDir = mkdtempSync(path.join(tmpdir(), "telepi-session-"));
+		const previousHome = process.env.HOME;
+		process.env.HOME = tempDir;
 
 		try {
 			const sessionPath = path.join(tempDir, "tilde-reopen.jsonl");
@@ -1321,7 +1361,7 @@ describe("PiSessionService", () => {
 					cwd: tempDir,
 				})}\n`,
 			);
-			const tildePath = sessionPath.replace(homedir(), "~");
+			const tildePath = sessionPath.replace(tempDir, "~");
 			const service = await PiSessionService.create(
 				createConfig({ workspace: "/workspace/projectA" }),
 			);
@@ -1341,6 +1381,7 @@ describe("PiSessionService", () => {
 			expect(service.hasActiveSession()).toBe(true);
 		} finally {
 			rmSync(tempDir, { recursive: true, force: true });
+			process.env.HOME = previousHome;
 		}
 	});
 
@@ -1737,7 +1778,9 @@ describe("PiSessionService", () => {
 
 	it("expands ~ when switching by explicit session path", async () => {
 		mockState.SessionManager.listAll.mockRejectedValueOnce(new Error("boom"));
-		const tempDir = mkdtempSync(path.join(homedir(), "telepi-session-"));
+		const tempDir = mkdtempSync(path.join(tmpdir(), "telepi-session-"));
+		const previousHome = process.env.HOME;
+		process.env.HOME = tempDir;
 		const sessionPath = path.join(tempDir, "tilde.jsonl");
 		writeFileSync(
 			sessionPath,
@@ -1749,7 +1792,7 @@ describe("PiSessionService", () => {
 				cwd: tempDir,
 			})}\n`,
 		);
-		const tildePath = sessionPath.replace(homedir(), "~");
+		const tildePath = sessionPath.replace(tempDir, "~");
 
 		try {
 			const service = await PiSessionService.create(createConfig());
@@ -1763,6 +1806,7 @@ describe("PiSessionService", () => {
 			);
 		} finally {
 			rmSync(tempDir, { recursive: true, force: true });
+			process.env.HOME = previousHome;
 		}
 	});
 
@@ -1924,7 +1968,7 @@ describe("PiSessionService", () => {
 		);
 		await expect(
 			service.resolveSessionReference("/sessions/missing.jsonl"),
-		).rejects.toThrow("Saved session not found: /sessions/missing.jsonl");
+		).rejects.toThrow("Saved session is not available.");
 	});
 
 	it("resolves a workspace for a saved session reference", async () => {

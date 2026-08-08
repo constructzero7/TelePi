@@ -111,6 +111,7 @@ The npm global install is the main path for TelePi on macOS (`launchd`) and Linu
    Notes:
    - `TELEPI_WORKSPACE` is strongly recommended in installed mode so fresh Telegram sessions start in the right project
    - `PI_SESSION_PATH` is usually injected automatically by `/handoff`
+   - TelePi only opens regular `.jsonl` files under Pi's canonical session directory. Set `TELEPI_SESSION_ROOTS` to a comma-separated list of absolute, intentionally shared session directories when needed.
    - `OPENAI_API_KEY`, `SHERPA_ONNX_MODEL_DIR`, `PI_MODEL`, and `TOOL_VERBOSITY` are optional
 4. Verify the install:
    ```bash
@@ -478,6 +479,8 @@ PI_SESSION_PATH="/path/to/session.jsonl" npm run dev
 Both Pi CLI and TelePi use the same `SessionManager` from the Pi SDK to read/write session JSONL files stored under `~/.pi/agent/sessions/`. When either side opens a session file:
 
 1. `SessionManager.open(path)` loads all entries from the JSONL file
+
+TelePi treats session paths as untrusted input. Before listing or opening a session it resolves host-to-container paths, requires an existing regular `.jsonl` file below an allowed canonical root, and rejects symlinks in the path. The canonical Pi session directory is always allowed; `TELEPI_SESSION_ROOTS` can add absolute roots. Validation is repeated immediately before handing a path to the Pi SDK. This reduces pathname substitution risk but cannot eliminate filesystem TOCTOU races; Docker mount boundaries remain the deployment isolation boundary, and workspace confinement is outside this session-file policy.
 2. `buildSessionContext()` walks the entry tree from the current leaf to the root
 3. The full message history (including compaction summaries and branch context) is sent to the LLM
 

@@ -15,6 +15,7 @@ export interface TelePiConfig {
   telegramAllowedUserIdSet: Set<number>;
   workspace: string;
   piSessionPath?: string;
+  sessionRoots: string[];
   piModel?: string;
   toolVerbosity: ToolVerbosity;
   promptInboxDir?: string;
@@ -44,6 +45,7 @@ export function loadConfig(): TelePiConfig {
   const telegramAllowedUserIds = parseAllowedUserIds(requireEnv("TELEGRAM_ALLOWED_USER_IDS"));
   const workspace = resolveWorkspace();
   const piSessionPath = optionalString(process.env.PI_SESSION_PATH);
+  const sessionRoots = parseSessionRoots(optionalString(process.env.TELEPI_SESSION_ROOTS));
   const piModel = optionalString(process.env.PI_MODEL);
   const toolVerbosity = parseToolVerbosity(optionalString(process.env.TOOL_VERBOSITY));
   const promptInboxDir = resolveOptionalPath(process.env.TELEPI_PROMPT_INBOX_DIR);
@@ -55,11 +57,31 @@ export function loadConfig(): TelePiConfig {
     telegramAllowedUserIdSet: new Set(telegramAllowedUserIds),
     workspace,
     piSessionPath,
+    sessionRoots,
     piModel,
     toolVerbosity,
     promptInboxDir,
     promptInboxIntervalMs,
   };
+}
+
+function parseSessionRoots(value: string | undefined): string[] {
+  if (!value) {
+    return [];
+  }
+
+  const roots = value
+    .split(",")
+    .map((root) => root.trim())
+    .filter(Boolean);
+
+  for (const root of roots) {
+    if (!path.isAbsolute(root)) {
+      throw new Error("TELEPI_SESSION_ROOTS entries must be absolute paths.");
+    }
+  }
+
+  return [...new Set(roots)];
 }
 
 export function getConfigEnvPathInfo(): TelePiConfigPathInfo {
