@@ -4,18 +4,19 @@ This is a deliberately narrow, local-only implementation of synchronized Remote 
 
 ## Explicit mode boundary
 
-Start the Telegram side only with `TELEPI_REMOTE_ATTACHMENT_ONLY=true`. In that mode TelePi does **not** construct a `PiSessionRegistry`, a Pi session, prompt inbox, extension-dialog adapter, media/voice handler, callback surface, or normal session-management bot. It exposes only `/attach <secret>`, `/detach`, `/status`, and ordinary text prompts.
+Start the Telegram side only with `TELEPI_REMOTE_ATTACHMENT_ONLY=true`. That mode requires exactly one `TELEGRAM_ALLOWED_USER_IDS` value. TelePi does **not** construct a `PiSessionRegistry`, a Pi session, prompt inbox, extension-dialog adapter, media/voice handler, callback surface, or normal session-management bot. It exposes only `/attach <secret>`, `/detach`, `/status`, and ordinary text prompts.
 
-The terminal Pi extension is `extensions/telepi-remote.ts`. It exposes `/remote start|stop|status`; `/remote start` creates a `0700` runtime directory, a `0600` Unix socket, and a memory-only one-use pairing secret that expires after ten minutes. Both processes use the same optional absolute `TELEPI_REMOTE_RUNTIME_DIR`; otherwise they use the host temporary-directory default.
+The terminal Pi extension is `extensions/telepi-remote.ts`, with its required dependency-free sibling `extensions/telepi-remote-protocol.ts`. A source-based Pi extension load must make both files available with their relative names (for example, link both files into Pi's extension directory); no installer changes or live setup are included here. It exposes `/remote start|stop|status`; `/remote start` creates a `0700` runtime directory, a `0600` Unix socket, and a memory-only one-use pairing secret that expires after ten minutes. It fails closed if the socket path already exists and does not unlink a socket it cannot prove it owns. Both processes use the same optional absolute `TELEPI_REMOTE_RUNTIME_DIR`; otherwise they use the host temporary-directory default.
 
-## Attachment v0 limits
+## Attachment v1 limits
 
 - One authorized Telegram chat and one terminal session at a time.
-- Remote text is serialized. While the terminal session is busy, exactly one remote follow-up may be queued; remote steering is unavailable.
-- The bridge mirrors sanitized assistant text, tool names/lifecycle, settled state, and attachment status. It does not send tool arguments, tool results, paths, secrets, or stacks.
-- Slash commands, session/model/tree changes, handoff, files, media, voice, callbacks, extension dialogs, approvals, and `pdr_run` are unavailable remotely. While a remote chat is attached, terminal `pdr_run` input is also blocked because Pi's extension input source cannot safely distinguish it from remote input.
+- Remote text uses one explicit admission latch and is always sent as Pi `followUp`; only one remote follow-up may be outstanding until `agent_settled`. Remote steering is unavailable.
+- The bridge mirrors best-effort assistant text, tool names/lifecycle, settled state, and attachment status. It never sends tool arguments, tool results, or stacks; paths are redacted, and known sensitive markers cause whole-message withholding. This is not a general DLP system: arbitrary assistant text may still contain sensitive or private content, so it makes no no-secret guarantee.
+- Slash commands, session/model/tree changes, handoff, files, media, voice, callbacks, extension dialogs, approvals, and `pdr_run` are unavailable remotely. While attached, both textual `pdr_run` input and Pi's global `tool_call` for `pdr_run` are blocked.
+- The JSONL protocol is closed and versioned. Invalid, oversized, control-character-containing, unknown-field, or wrong-version records are rejected. Telegram notices are serialized to preserve received event order under delivery latency.
 - Detach, socket loss, and attachment-bot shutdown only close the bridge. They never create, switch, reopen, or persist a Pi session.
 
 ## Authority
 
-This is offline implementation and test coverage only. It does not authorize installing the extension, starting a Telegram bot, contacting Telegram, using provider credentials, or running a live attachment validation. Those remain separately approved steps.
+This is offline implementation and test coverage only. It does not authorize installing the extension, starting a Telegram bot, contacting Telegram, using provider credentials, or running a live attachment validation. Telegram access remains separately gated by the configured allowlist; no claim here authorizes live Telegram use. Those remain separately approved steps.

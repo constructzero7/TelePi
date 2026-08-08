@@ -54,6 +54,11 @@ export function loadConfig(): TelePiConfig {
   const remoteAttachmentOnly = parseRemoteAttachmentOnly(
     optionalString(process.env.TELEPI_REMOTE_ATTACHMENT_ONLY),
   );
+  if (remoteAttachmentOnly && telegramAllowedUserIds.length !== 1) {
+    throw new Error(
+      "TELEPI_REMOTE_ATTACHMENT_ONLY requires exactly one TELEGRAM_ALLOWED_USER_IDS value.",
+    );
+  }
 
   return {
     telegramBotToken,

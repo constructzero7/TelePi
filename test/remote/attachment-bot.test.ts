@@ -36,14 +36,14 @@ describe("attachment-only bot", () => {
 					const message = JSON.parse(buffer.slice(0, newline)) as Record<string, unknown>;
 					buffer = buffer.slice(newline + 1);
 					if (message.type === "hello") {
-						socket.write('{"type":"attached","state":"idle","seq":1}\n');
+						socket.write('{"type":"attached","version":1,"state":"idle","seq":1}\n');
 					}
 					if (message.type === "prompt") {
 						receivedPrompts.push(String(message.text));
-						socket.write(`${JSON.stringify({ type: "accepted", requestId: message.requestId, delivery: "now", seq: 2 })}\n`);
+						socket.write(`${JSON.stringify({ type: "accepted", version: 1, requestId: message.requestId, delivery: "now", seq: 2 })}\n`);
 					}
 					if (message.type === "status") {
-						socket.write('{"type":"status","state":"idle","attached":true,"seq":3}\n');
+						socket.write('{"type":"status","version":1,"state":"idle","attached":true,"seq":3}\n');
 					}
 				}
 			});

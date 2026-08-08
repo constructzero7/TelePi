@@ -86,6 +86,16 @@ describe("loadConfig", () => {
     );
   });
 
+  it("requires exactly one Telegram owner in attachment-only mode", () => {
+    process.env.TELEGRAM_BOT_TOKEN = "bot-token";
+    process.env.TELEGRAM_ALLOWED_USER_IDS = "123,456";
+    process.env.TELEPI_REMOTE_ATTACHMENT_ONLY = "true";
+
+    expect(() => loadConfig()).toThrow(
+      "TELEPI_REMOTE_ATTACHMENT_ONLY requires exactly one TELEGRAM_ALLOWED_USER_IDS value.",
+    );
+  });
+
   it("throws when TELEGRAM_ALLOWED_USER_IDS is missing", () => {
     process.env.TELEGRAM_BOT_TOKEN = "bot-token";
 

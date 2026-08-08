@@ -18,6 +18,7 @@ export type RemoteAttachmentTarget = {
 export type RemoteAttachmentNotice = (target: RemoteAttachmentTarget, text: string) => Promise<void>;
 
 export class RemoteAttachmentState {
+	private noticeTail: Promise<void> = Promise.resolve();
 	private attachment?: {
 		target: RemoteAttachmentTarget;
 		client: RemoteAttachmentClient;
@@ -43,7 +44,7 @@ export class RemoteAttachmentState {
 			throw new RemoteAttachmentError("already_attached");
 		}
 		if (this.attachment) {
-			await this.notice(target, "Remote attachment is already active.");
+			await this.sendNotice(target, "Remote attachment is already active.");
 			return;
 		}
 
@@ -62,7 +63,7 @@ export class RemoteAttachmentState {
 			unsubscribeDisconnect,
 			state: attached.state,
 		};
-		await this.notice(target, "Attached to the terminal Pi session. Text prompts are sent to that session.");
+		await this.sendNotice(target, "Attached to the terminal Pi session. Text prompts are sent to that session.");
 	}
 
 	async detach(target: RemoteAttachmentTarget): Promise<boolean> {
@@ -73,7 +74,7 @@ export class RemoteAttachmentState {
 		this.attachment.unsubscribeDisconnect();
 		this.attachment.client.detach();
 		this.attachment = undefined;
-		await this.notice(target, "Detached from the terminal Pi session.");
+		await this.sendNotice(target, "Detached from the terminal Pi session.");
 		return true;
 	}
 
@@ -83,7 +84,7 @@ export class RemoteAttachmentState {
 		}
 		const delivery = await this.attachment.client.sendPrompt(text);
 		if (delivery === "queued") {
-			await this.notice(target, "Queued as the one allowed follow-up for the terminal session.");
+			await this.sendNotice(target, "Queued as the one allowed follow-up for the terminal session.");
 		}
 	}
 
@@ -113,7 +114,7 @@ export class RemoteAttachmentState {
 		this.attachment.unsubscribe();
 		this.attachment.unsubscribeDisconnect();
 		this.attachment = undefined;
-		await this.notice(
+		await this.sendNotice(
 			target,
 			"Remote attachment disconnected. The terminal Pi session was left unchanged; start a new pairing from the terminal to reconnect.",
 		);
@@ -127,31 +128,37 @@ export class RemoteAttachmentState {
 		switch (event.type) {
 			case "status":
 				this.attachment.state = event.state;
-				await this.notice(target, `Terminal Pi status: ${event.state}.`);
+				await this.sendNotice(target, `Terminal Pi status: ${event.state}.`);
 				return;
 			case "assistant_text": {
 				const text = sanitizeRemoteText(event.text);
-				if (text) await this.notice(target, text);
+				if (text) await this.sendNotice(target, text);
 				return;
 			}
 			case "tool_start":
-				await this.notice(target, `Tool started: ${sanitizeToolName(event.name)}.`);
+				await this.sendNotice(target, `Tool started: ${sanitizeToolName(event.name)}.`);
 				return;
 			case "tool_end":
-				await this.notice(target, `Tool ${event.isError ? "ended with an error" : "finished"}: ${sanitizeToolName(event.name)}.`);
+				await this.sendNotice(target, `Tool ${event.isError ? "ended with an error" : "finished"}: ${sanitizeToolName(event.name)}.`);
 				return;
 			case "settled":
 				this.attachment.state = "idle";
-				await this.notice(target, "Terminal Pi session settled.");
+				await this.sendNotice(target, "Terminal Pi session settled.");
 				return;
 			case "error":
-				await this.notice(target, remoteErrorMessage(event.code));
+				await this.sendNotice(target, remoteErrorMessage(event.code));
 				return;
 			case "attached":
 				return;
 			case "accepted":
 				return;
 		}
+	}
+
+	private async sendNotice(target: RemoteAttachmentTarget, text: string): Promise<void> {
+		const next = this.noticeTail.then(() => this.notice(target, text));
+		this.noticeTail = next.catch(() => undefined);
+		await next;
 	}
 }
 

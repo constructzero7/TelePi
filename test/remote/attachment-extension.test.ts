@@ -1,30 +1,83 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
-describe("telepi remote extension boundary", () => {
-	it("keeps attachment terminal-owned and cleans up on session shutdown", () => {
-		const source = readFileSync(new URL("../../extensions/telepi-remote.ts", import.meta.url), "utf8");
+import { RemoteAttachmentClient } from "../../src/remote/attachment-client.js";
+import registerTelePiRemote from "../../extensions/telepi-remote.ts";
 
-		expect(source).toContain('registerCommand("remote"');
-		expect(source).toContain("net.createServer");
-		expect(source).toContain("mode: 0o700");
-		expect(source).toContain('pi.on("agent_settled"');
-		expect(source).toContain('pi.on("session_shutdown"');
-		expect(source).toContain("deliverAs: \"followUp\"");
-		expect(source).toContain("pdr_run_disabled");
-		expect(source).not.toContain("ctx.shutdown()");
-		expect(source).not.toContain("launchctl");
-		expect(source).not.toContain("systemctl");
+type Handler = (...args: any[]) => any;
+
+describe("telepi remote extension lifecycle", () => {
+	let directory: string;
+	let handlers: Map<string, Handler[]>;
+	let command: { handler: Handler };
+	let notices: string[];
+	let sent: ReturnType<typeof vi.fn>;
+
+	beforeEach(() => {
+		directory = mkdtempSync(path.join(tmpdir(), "telepi-extension-"));
+		process.env.TELEPI_REMOTE_RUNTIME_DIR = directory;
+		handlers = new Map();
+		notices = [];
+		sent = vi.fn();
+		const pi = {
+			registerCommand: vi.fn((_name: string, options: { handler: Handler }) => { command = options; }),
+			on: vi.fn((name: string, handler: Handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler])),
+			sendUserMessage: sent,
+		};
+		registerTelePiRemote(pi as never);
 	});
 
-	it("keeps the attachment bot separate from normal TelePi session construction", () => {
-		const source = readFileSync(new URL("../../src/remote/attachment-bot.ts", import.meta.url), "utf8");
-
-		expect(source).toContain('bot.command("attach"');
-		expect(source).toContain('bot.command("detach"');
-		expect(source).toContain('bot.command("status"');
-		expect(source).not.toContain("PiSessionRegistry");
-		expect(source).not.toContain("PiSessionService");
-		expect(source).not.toContain("extension-dialog");
-		expect(source).not.toContain("transcribeAudio");
+	afterEach(async () => {
+		await emit("session_shutdown", { type: "session_shutdown", reason: "quit" });
+		delete process.env.TELEPI_REMOTE_RUNTIME_DIR;
+		rmSync(directory, { recursive: true, force: true });
 	});
+
+	it("uses one follow-up admission, globally blocks PDR, and cleans up shutdown", async () => {
+		await command.handler("start", context(true));
+		const secret = notices.at(-1)!.match(/\/attach ([A-Za-z0-9_-]+)/)![1];
+		const client = new RemoteAttachmentClient(path.join(directory, "attachment-v1.sock"));
+		await client.attach(secret);
+
+		await expect(client.sendPrompt("continue safely")).resolves.toBe("queued");
+		expect(sent).toHaveBeenCalledWith("continue safely", { deliverAs: "followUp" });
+		await expect(client.sendPrompt("a second prompt")).rejects.toMatchObject({ code: "bridge_busy" });
+
+		const pdr = await emitOne("tool_call", { type: "tool_call", toolName: "pdr_run", toolCallId: "pdr" }, context(true));
+		expect(pdr).toMatchObject({ block: true });
+		expect(await emitOne("tool_call", { type: "tool_call", toolName: "bash", toolCallId: "bash" }, context(true))).toEqual({});
+
+		client.detach();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		// The accepted remote turn still owns a PDR gate until Pi settles, even after socket detach.
+		expect(await emitOne("tool_call", { type: "tool_call", toolName: "pdr_run", toolCallId: "late-pdr" }, context(true))).toMatchObject({ block: true });
+		await emit("agent_settled", { type: "agent_settled" });
+		expect(await emitOne("tool_call", { type: "tool_call", toolName: "pdr_run", toolCallId: "after-settle" }, context(true))).toEqual({});
+
+		await emit("session_shutdown", { type: "session_shutdown", reason: "quit" });
+		await expect(new RemoteAttachmentClient(path.join(directory, "attachment-v1.sock")).attach(secret)).rejects.toThrow("unavailable");
+	});
+
+	it("fails closed when another server owns the path", async () => {
+		const net = await import("node:net");
+		const occupied = net.createServer();
+		const socketPath = path.join(directory, "attachment-v1.sock");
+		await new Promise<void>((resolve, reject) => { occupied.once("error", reject); occupied.listen(socketPath, () => resolve()); });
+		await command.handler("start", context(true));
+		expect(notices.at(-1)).toBe("Could not start the remote attachment socket.");
+		expect(occupied.listening).toBe(true);
+		await new Promise<void>((resolve) => occupied.close(() => resolve()));
+	});
+
+	function context(isIdle: boolean) {
+		return { isIdle: () => isIdle, ui: { notify: (message: string) => notices.push(message) } };
+	}
+	async function emit(name: string, event: unknown, ctx?: unknown): Promise<void> {
+		for (const handler of handlers.get(name) ?? []) await handler(event, ctx ?? context(true));
+	}
+	async function emitOne(name: string, event: unknown, ctx?: unknown): Promise<unknown> {
+		const handler = (handlers.get(name) ?? [])[0];
+		return await handler(event, ctx ?? context(true));
+	}
 });
