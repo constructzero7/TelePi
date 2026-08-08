@@ -21,12 +21,18 @@ export class RemoteAttachmentClient {
 	private attached = false;
 	private readonly pendingPrompts = new Map<string, PendingRequest>();
 	private readonly eventListeners = new Set<(event: RemoteServerMessage) => void>();
+	private readonly disconnectListeners = new Set<() => void>();
 
 	constructor(private readonly socketPath: string) {}
 
 	onEvent(listener: (event: RemoteServerMessage) => void): () => void {
 		this.eventListeners.add(listener);
 		return () => this.eventListeners.delete(listener);
+	}
+
+	onDisconnect(listener: () => void): () => void {
+		this.disconnectListeners.add(listener);
+		return () => this.disconnectListeners.delete(listener);
 	}
 
 	async attach(secret: string): Promise<Extract<RemoteServerMessage, { type: "attached" }>> {
@@ -89,10 +95,11 @@ export class RemoteAttachmentClient {
 		if (this.socket && !this.socket.destroyed) {
 			this.write({ type: "detach" });
 		}
-		this.close();
+		this.close(false);
 	}
 
-	close(): void {
+	close(notifyDisconnect = true): void {
+		const wasConnected = this.socket !== undefined && !this.socket.destroyed;
 		this.attached = false;
 		this.socket?.destroy();
 		this.socket = undefined;
@@ -100,6 +107,11 @@ export class RemoteAttachmentClient {
 			pending.reject(new Error("Remote attachment disconnected."));
 		}
 		this.pendingPrompts.clear();
+		if (notifyDisconnect && wasConnected) {
+			for (const listener of this.disconnectListeners) {
+				listener();
+			}
+		}
 	}
 
 	private async connect(): Promise<net.Socket> {

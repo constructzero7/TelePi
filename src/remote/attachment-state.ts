@@ -22,6 +22,7 @@ export class RemoteAttachmentState {
 		target: RemoteAttachmentTarget;
 		client: RemoteAttachmentClient;
 		unsubscribe: () => void;
+		unsubscribeDisconnect: () => void;
 		state: "idle" | "busy";
 	};
 
@@ -51,7 +52,16 @@ export class RemoteAttachmentState {
 		const unsubscribe = client.onEvent((event) => {
 			void this.handleEvent(target, event);
 		});
-		this.attachment = { target, client, unsubscribe, state: attached.state };
+		const unsubscribeDisconnect = client.onDisconnect(() => {
+			void this.handleDisconnect(target, client);
+		});
+		this.attachment = {
+			target,
+			client,
+			unsubscribe,
+			unsubscribeDisconnect,
+			state: attached.state,
+		};
 		await this.notice(target, "Attached to the terminal Pi session. Text prompts are sent to that session.");
 	}
 
@@ -60,6 +70,7 @@ export class RemoteAttachmentState {
 			return false;
 		}
 		this.attachment.unsubscribe();
+		this.attachment.unsubscribeDisconnect();
 		this.attachment.client.detach();
 		this.attachment = undefined;
 		await this.notice(target, "Detached from the terminal Pi session.");
@@ -87,8 +98,25 @@ export class RemoteAttachmentState {
 	async dispose(): Promise<void> {
 		if (!this.attachment) return;
 		this.attachment.unsubscribe();
-		this.attachment.client.close();
+		this.attachment.unsubscribeDisconnect();
+		this.attachment.client.close(false);
 		this.attachment = undefined;
+	}
+
+	private async handleDisconnect(
+		target: RemoteAttachmentTarget,
+		client: RemoteAttachmentClient,
+	): Promise<void> {
+		if (!this.attachment || this.attachment.client !== client) {
+			return;
+		}
+		this.attachment.unsubscribe();
+		this.attachment.unsubscribeDisconnect();
+		this.attachment = undefined;
+		await this.notice(
+			target,
+			"Remote attachment disconnected. The terminal Pi session was left unchanged; start a new pairing from the terminal to reconnect.",
+		);
 	}
 
 	private async handleEvent(target: RemoteAttachmentTarget, event: RemoteServerMessage): Promise<void> {
