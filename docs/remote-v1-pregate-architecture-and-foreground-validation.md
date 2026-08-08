@@ -129,9 +129,14 @@ put in a command history, Git record, or evidence artifact.
 
 - Explicit approval names this exact workspace, config path, bot identity and
   allowlisted owner, timing, and the acceptance of the documented non-DLP
-  assistant-text limitation. The idle/busy prompts necessarily invoke the
-  configured model provider even with `--no-tools`, so approval must also name
-  the exact provider/model and a conservative provider-call/spend cap.
+  assistant-text limitation. This gate has at most two intentional model turns:
+  one idle remote prompt and one post-settlement terminal prompt. Those prompts
+  necessarily invoke the configured model provider even with `--no-tools`, so
+  approval must also name the exact provider/model and a conservative total
+  provider-attempt and/or spend ceiling inclusive of any automatic retries.
+  Automatic retry behavior is not proven disabled. This is an operator gate,
+  not a technically enforced budget: any retry or transport error is an
+  immediate stop, not an in-gate retry.
 - The working tree is at an identified commit containing `2efc0b5` or a
   reviewed descendant; no extension is copied, linked, installed, or added to
   Pi settings.
@@ -162,6 +167,14 @@ if launchctl print "gui/$(id -u)/com.telepi" >/dev/null 2>&1; then
   printf '%s\n' 'NO-GO: TelePi launchd service is loaded.' >&2
   exit 1
 fi
+if pgrep -f 'tsx.*src/index\.ts' >/dev/null; then
+  printf '%s\n' 'NO-GO: a matching TelePi foreground process exists.' >&2
+  exit 1
+fi
+if pgrep -f 'node.*dist/index\.js' >/dev/null; then
+  printf '%s\n' 'NO-GO: a matching TelePi foreground process exists.' >&2
+  exit 1
+fi
 if pgrep -f 'TelePi-Remote-Control/(src/index\.ts|dist/index\.js)' >/dev/null; then
   printf '%s\n' 'NO-GO: a matching TelePi foreground process exists.' >&2
   exit 1
@@ -188,8 +201,9 @@ an invitation to repair existing state.
 
 ### Root-verified transient terminal invocation
 
-From the disposable workspace, the terminal owner starts Pi with the public
-explicit-extension flag and no executable Pi tools:
+From the disposable workspace, the terminal owner uses this **non-executable
+template only** after separate approval names the exact provider/model. Do not
+run it with the angle-bracket placeholders still present:
 
 ```bash
 cd /Users/constructzero/Scratch/Pi-Remote-Control-Scratch
@@ -197,7 +211,9 @@ TELEPI_REMOTE_RUNTIME_DIR=/private/tmp/telepi-remote-foreground-20260808 \
   /opt/homebrew/bin/pi \
   --no-extensions \
   --extension /Users/constructzero/Code/personal-repos/TelePi-Remote-Control/extensions/telepi-remote/index.ts \
-  --no-tools
+  --no-tools \
+  --provider <approved-provider> \
+  --model <approved-model>
 ```
 
 Pi's public `--no-extensions` disables discovery only; its explicit
@@ -223,6 +239,13 @@ completely side-effect-free Pi loader execution or a completed live session.
 In the Pi terminal, use `/remote start`; read the pairing secret privately
 from the terminal and enter it only in the authorized Telegram private chat.
 Do not paste it into a shell command, screenshot, log, or report.
+
+Before `/remote start`, visually inspect Pi's displayed provider/model (or its
+read-only model/status UI) and confirm it is exactly the owner-approved pair.
+If it differs, stop and clean up; do not change Pi's model, provider, or config
+inside this gate. The template and all live commands remain non-authoritative
+until the owner supplies those exact values and grants the bounded live
+approval.
 
 ### Secret-safe attachment-only Telegram foreground command
 
@@ -267,8 +290,8 @@ foreground only: it neither installs nor enables a service.
 | Step | Test | Required observation |
 | --- | --- | --- |
 | 1 | Start the terminal bridge; attach the authorized private chat once. | Terminal remains the only Pi session owner; one attachment reports idle. |
-| 2 | Send one harmless remote prompt while Pi is idle. | It uses only the separately approved provider call, is accepted as a follow-up, and terminal/Telegram reflect the same turn without a new session. |
-| 3 | While that turn is busy, send a second remote prompt, then one ordinary terminal text prompt. After the remote turn settles, send one harmless terminal prompt. | The second remote prompt receives the spike's busy refusal; terminal text is blocked with no second turn pending; after settlement the terminal prompt succeeds. |
+| 2 | Send the first harmless remote prompt while Pi is idle. | It is intentional model turn 1, is accepted as a follow-up, and terminal/Telegram reflect the same turn without a new session. Any retry or transport error is immediate stop. |
+| 3 | While that turn is busy, send a second remote prompt, then one ordinary terminal text prompt. After the remote turn settles, send one harmless terminal prompt. | The second remote prompt receives the spike's busy refusal; terminal text is blocked with no second turn pending; the post-settlement terminal prompt is intentional model turn 2. Any retry or transport error is immediate stop. |
 | 4 | Send attachment `/abort` while a remote turn is pending. | It is rejected as unsupported; no cancellation is claimed or attempted in this gate. |
 | 5 | Detach; at the terminal run `/remote start` to mint a fresh code; then attach with that new code. | Bridge lifecycle changes only; Pi session identity and terminal usability persist. |
 | 6 | If the naturally observed marker correlation fails, terminate the gate immediately. | Immediate NO-GO; do not induce, reset, or bypass the fail-closed latch. |
@@ -279,8 +302,9 @@ Do not issue session/model/handoff commands while a remote dispatch is pending;
 the spike documents that those command paths precede its input hook. Do not
 test PDR, files/media/voice, callbacks, remote dialogs, approvals (which are
 deliberately terminal-only and unobserved), reconnect persistence, or any
-provider workflow beyond the separately approved harmless-prompt cap. The
-existing attachment `/abort` is deliberately tested only as unsupported; a
+provider workflow beyond the owner-approved total provider-attempt and/or
+spend ceiling, which includes unproven automatic retries. The existing
+attachment `/abort` is deliberately tested only as unsupported; a
 correlated remote abort awaits the future Pi lease seam.
 
 ### Evidence, redaction, and cleanup
@@ -303,6 +327,14 @@ runtime=/private/tmp/telepi-remote-foreground-20260808
 socket="$runtime/attachment-v1.sock"
 lock="$HOME/.config/telepi/telepi.lock"
 
+if pgrep -f 'tsx.*src/index\.ts' >/dev/null; then
+  printf '%s\n' 'CLEANUP FAILED: TelePi foreground process remains.' >&2
+  exit 1
+fi
+if pgrep -f 'node.*dist/index\.js' >/dev/null; then
+  printf '%s\n' 'CLEANUP FAILED: TelePi foreground process remains.' >&2
+  exit 1
+fi
 if pgrep -f 'TelePi-Remote-Control/(src/index\.ts|dist/index\.js)' >/dev/null; then
   printf '%s\n' 'CLEANUP FAILED: TelePi foreground process remains.' >&2
   exit 1
@@ -331,7 +363,8 @@ Pi or TelePi configuration during cleanup.
 second session writer, keep PDR unavailable remotely, and demonstrate that the
 marker containment is usable enough to justify a real Pi lease API. It does
 not itself authorize Remote v1 implementation; the Pi seam still needs an
-accepted API design and offline tests.
+accepted API design and offline tests. A retry or transport error is not a GO
+result and ends the gate within the owner-approved total-attempt/spend ceiling.
 
 **NO-GO** applies if correlation is ambiguous, a command path bypasses the
 containment, terminal control degrades materially, any remote approval observer
