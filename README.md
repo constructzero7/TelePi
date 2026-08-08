@@ -611,6 +611,11 @@ The compose file:
 - Mounts your workspace directory read-write
 - Runs as non-root, drops capabilities, enables `no-new-privileges`
 
+When using `TELEPI_SESSION_ROOTS` in Docker, every root must be an absolute
+path visible inside the container and must be mounted explicitly. TelePi only
+remaps Pi's host session paths; additional roots are not host-path remapped and
+therefore fail closed when they are not present in the container.
+
 ## Security Notes
 
 - TelePi accepts interaction only in private chats from IDs in `TELEGRAM_ALLOWED_USER_IDS`; unauthorized and non-private updates are silently dropped without a reply

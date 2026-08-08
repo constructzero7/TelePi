@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -22,6 +22,12 @@ const mockState = vi.hoisted(() => {
 	const sessionSubscribers = new WeakMap<object, (event: any) => void>();
 	const sessionPathWorkspaces = new Map<string, string>();
 	const resolvedSessionPaths = new Map<string, string>();
+	let agentDir = "/mock-agent";
+	let useRealSessionPathPolicy = false;
+	let authorizationCalls = 0;
+	let authorizedPathHook:
+		| ((call: number, authorizedPath: string) => void)
+		| undefined;
 	const defaultActiveBuiltInToolNames = ["read", "bash", "edit", "write"];
 	const extensionToolName = "extension-tool";
 	let slashCommands = [
@@ -480,6 +486,35 @@ const mockState = vi.hoisted(() => {
 		setResolvedSessionPath: (sessionPath: string, resolvedPath: string) => {
 			resolvedSessionPaths.set(sessionPath, resolvedPath);
 		},
+		getAgentDir: () => agentDir,
+		setAgentDir: (nextAgentDir: string) => {
+			agentDir = nextAgentDir;
+		},
+		setUseRealSessionPathPolicy: (enabled: boolean) => {
+			useRealSessionPathPolicy = enabled;
+		},
+		setAuthorizedPathHook: (
+			hook: ((call: number, authorizedPath: string) => void) | undefined,
+		) => {
+			authorizedPathHook = hook;
+		},
+		resolveAuthorizedSessionPath: (
+			sessionPath: string,
+			policy: import("../src/pi-session-paths.js").SessionPathPolicy,
+			resolveAuthorized: typeof import("../src/pi-session-paths.js").resolveAuthorizedSessionPath,
+			resolveRuntime: typeof import("../src/pi-session-paths.js").resolveSessionPathForRuntime,
+		) => {
+			if (useRealSessionPathPolicy) {
+				const authorizedPath = resolveAuthorized(sessionPath, policy);
+				authorizationCalls += 1;
+				authorizedPathHook?.(authorizationCalls, authorizedPath);
+				return authorizedPath;
+			}
+			if (sessionPath.includes("missing.jsonl")) {
+				throw new Error("mock session path rejected");
+			}
+			return resolvedSessionPaths.get(sessionPath) ?? resolveRuntime(sessionPath);
+		},
 		reset: () => {
 			sessionCounter = 0;
 			runtimeCounter = 0;
@@ -489,6 +524,10 @@ const mockState = vi.hoisted(() => {
 			modelRegistryInstances.length = 0;
 			sessionPathWorkspaces.clear();
 			resolvedSessionPaths.clear();
+			agentDir = "/mock-agent";
+			useRealSessionPathPolicy = false;
+			authorizationCalls = 0;
+			authorizedPathHook = undefined;
 			authStorageInstances.length = 0;
 			createAgentSession.mockClear();
 			createAgentSessionRuntime.mockClear();
@@ -540,7 +579,7 @@ vi.mock("@earendil-works/pi-coding-agent", () => ({
 	ModelRuntime: mockState.ModelRuntime,
 	SessionManager: mockState.SessionManager,
 	SettingsManager: mockState.SettingsManager,
-	getAgentDir: vi.fn().mockReturnValue("/mock-agent"),
+	getAgentDir: vi.fn(() => mockState.getAgentDir()),
 }));
 
 vi.mock("../src/pi-session-paths.js", async () => {
@@ -556,18 +595,13 @@ vi.mock("../src/pi-session-paths.js", async () => {
 				actual.resolveSessionPathForRuntime,
 			),
 		),
-		resolveAuthorizedSessionPath: vi.fn((sessionPath: string) =>
-			// Existing service tests use SDK mock paths rather than filesystem fixtures.
-			// The path-policy unit suite exercises the real filesystem validation.
-			(() => {
-				if (sessionPath.includes("missing.jsonl")) {
-					throw new actual.SessionPathPolicyError();
-				}
-				return mockState.resolveSessionPathForRuntime(
-					sessionPath,
-					actual.resolveSessionPathForRuntime,
-				);
-			})(),
+		resolveAuthorizedSessionPath: vi.fn((sessionPath: string, policy) =>
+			mockState.resolveAuthorizedSessionPath(
+				sessionPath,
+				policy,
+				actual.resolveAuthorizedSessionPath,
+				actual.resolveSessionPathForRuntime,
+			),
 		),
 	};
 });
@@ -1341,6 +1375,61 @@ describe("PiSessionService", () => {
 			"Saved session is not in an allowed TelePi session directory.",
 		);
 		expect(runtime.switchSession).not.toHaveBeenCalled();
+	});
+
+	it("rejects a hard link added before the bootstrap SDK open", async () => {
+		const tempDir = mkdtempSync(path.join(tmpdir(), "telepi-session-policy-"));
+		const agentDir = path.join(tempDir, "agent");
+		const sessionsDir = path.join(agentDir, "sessions");
+		const sessionPath = path.join(sessionsDir, "bootstrap.jsonl");
+		mkdirSync(sessionsDir, { recursive: true });
+		writeFileSync(sessionPath, '{"type":"session","id":"bootstrap"}\n');
+		mockState.setAgentDir(agentDir);
+		mockState.setUseRealSessionPathPolicy(true);
+		mockState.setAuthorizedPathHook((call, authorizedPath) => {
+			if (call === 1) {
+				linkSync(authorizedPath, path.join(tempDir, "bootstrap-hard-link.jsonl"));
+			}
+		});
+
+		try {
+			await expect(
+				PiSessionService.create(createConfig({ piSessionPath: sessionPath })),
+			).rejects.toThrow("Saved session is not in an allowed TelePi session directory.");
+			expect(mockState.SessionManager.open).not.toHaveBeenCalled();
+		} finally {
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	it("invokes the real policy at the switch sink and rejects a late hard link", async () => {
+		const tempDir = mkdtempSync(path.join(tmpdir(), "telepi-session-policy-"));
+		const agentDir = path.join(tempDir, "agent");
+		const sessionsDir = path.join(agentDir, "sessions");
+		const sessionPath = path.join(sessionsDir, "switch.jsonl");
+		mkdirSync(sessionsDir, { recursive: true });
+		writeFileSync(sessionPath, '{"type":"session","id":"switch"}\n');
+		mockState.setAgentDir(agentDir);
+		mockState.setUseRealSessionPathPolicy(true);
+		mockState.SessionManager.listAll.mockRejectedValueOnce(new Error("index unavailable"));
+		mockState.setAuthorizedPathHook((call, authorizedPath) => {
+			if (call === 2) {
+				linkSync(authorizedPath, path.join(tempDir, "switch-hard-link.jsonl"));
+			}
+		});
+
+		try {
+			const service = await PiSessionService.create(createConfig());
+			const runtime = mockState.createdRuntimes[0]?.runtime;
+
+			await expect(service.switchSession(sessionPath)).rejects.toThrow(
+				"Saved session is not in an allowed TelePi session directory.",
+			);
+			expect(runtime.switchSession).not.toHaveBeenCalled();
+			expect(mockState.SessionManager.open).not.toHaveBeenCalled();
+		} finally {
+			rmSync(tempDir, { recursive: true, force: true });
+		}
 	});
 
 	it("switches using the resolved session path after handback when no handle is active", async () => {

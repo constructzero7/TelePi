@@ -1,6 +1,7 @@
 import {
 	mkdirSync,
 	mkdtempSync,
+	linkSync,
 	realpathSync,
 	rmSync,
 	symlinkSync,
@@ -77,6 +78,29 @@ describe("resolveAuthorizedSessionPath", () => {
 		execFileSync("mkfifo", [fifoPath]);
 
 		expect(() => resolveAuthorizedSessionPath(fifoPath, policy())).toThrow(
+			SessionPathPolicyError,
+		);
+	});
+
+	it("rejects hard-linked session files", () => {
+		const sessionPath = writeSession("single-link.jsonl");
+		const outsidePath = path.join(tempDir, "outside-hard-link.jsonl");
+		linkSync(sessionPath, outsidePath);
+
+		expect(() => resolveAuthorizedSessionPath(sessionPath, policy())).toThrow(
+			SessionPathPolicyError,
+		);
+	});
+
+	it("rejects a hard link created after an earlier authorization", () => {
+		const sessionPath = writeSession("revalidated.jsonl");
+		expect(resolveAuthorizedSessionPath(sessionPath, policy())).toBe(
+			realpathSync(sessionPath),
+		);
+
+		linkSync(sessionPath, path.join(tempDir, "late-hard-link.jsonl"));
+
+		expect(() => resolveAuthorizedSessionPath(sessionPath, policy())).toThrow(
 			SessionPathPolicyError,
 		);
 	});

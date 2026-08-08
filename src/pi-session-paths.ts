@@ -89,7 +89,11 @@ export function resolveAuthorizedSessionPath(
 			}
 			assertNoSymlinks(root.canonicalPath, canonicalCandidate);
 			const entry = lstatSync(candidate);
-			if (!entry.isFile() || entry.isSymbolicLink()) {
+			if (
+				!entry.isFile() ||
+				entry.isSymbolicLink() ||
+				entry.nlink !== 1
+			) {
 				throw new SessionPathPolicyError();
 			}
 
