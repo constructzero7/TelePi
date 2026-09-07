@@ -1,5 +1,7 @@
 # TelePi
 
+> **Portfolio status (2026-08-15): PARKED / STANDBY.** Synchronized Remote and TelePi engineering are not active portfolio work as of the accepted owner decision `../Pi-Master-Planning/docs/decisions/2026-08-15-native-platform-adoption-and-pi-standby-posture.md`. Pi remains a manually invoked standby; no Telegram/provider/service activity is authorized without fresh per-instance approval. This project's history, npm-release documentation, and offline validation records below are preserved unchanged.
+
 **Run your Pi coding agent from Telegram: voice prompts, screenshots, session handoff, and terminal handback.**
 
 TelePi is a Telegram bridge for the [Pi coding agent](https://github.com/badlogic/pi-mono). It runs locally on your machine, opens real Pi sessions in your repositories, lets you continue from your phone, and hands the exact same session back to the terminal when you return.
